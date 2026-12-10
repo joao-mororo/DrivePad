@@ -1,0 +1,365 @@
+import type { DrivePadDatabase } from '@/database/db'
+import { titleFromFileName } from '@/features/notes/noteRules'
+import { enqueue } from '@/services/storage/syncQueueRepository'
+import type { DriveFile } from '@/types/google'
+import type { NoteConflict, NoteRevision, SyncQueueItem } from '@/types/note'
+import { md5 } from '@/utils/md5'
+
+export const BACKOFF_BASE_MS = 5_000
+export const BACKOFF_MAX_MS = 60 * 60_000
+
+/** Exponential backoff with ±20% jitter, capped at one hour. */
+export function backoffDelay(attempts: number, random: () => number = Math.random): number {
+  const delay = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** Math.max(0, attempts - 1))
+  return Math.round(delay * (0.8 + random() * 0.4))
+}
+
+/** What was sent to Drive: the note as it was when the operation started. */
+export interface SentSnapshot {
+  localVersion: number
+  title: string
+  content: string
+}
+
+/** Base fields describing a remote file at sync time (docs/ARCHITECTURE.md §8.2). */
+function remoteBase(remote: DriveFile) {
+  return {
+    driveFileId: remote.id,
+    remoteMd5: remote.md5Checksum ?? null,
+    remoteName: remote.name,
+    remoteVersion: remote.version ?? null,
+    remoteModifiedTime: remote.modifiedTime ?? null,
+  }
+}
+
+/**
+ * Every local write the sync engine makes. Each one is a transaction that
+ * re-reads the note and gives up if the user changed it in the meantime
+ * (`expectedVersion`), so sync can never overwrite fresh typing.
+ */
+export function createSyncStore(database: DrivePadDatabase, now: () => number = Date.now, random = Math.random) {
+  const tables = [database.notes, database.syncQueue, database.noteRevisions]
+  const rw = <T>(fn: () => Promise<T>) => database.transaction('rw', tables, fn)
+
+  async function dropQueueItem(noteId: string, onlyIfIdle = true) {
+    const item = await database.syncQueue.where('noteId').equals(noteId).first()
+    if (item?.id !== undefined && (!onlyIfIdle || item.status !== 'processing')) await database.syncQueue.delete(item.id)
+  }
+
+  async function addRevision(revision: Omit<NoteRevision, 'id' | 'createdAt'>) {
+    await database.noteRevisions.add({ ...revision, createdAt: now() })
+  }
+
+  return {
+    getNote: (id: string) => database.notes.get(id),
+
+    /** All notes of an account, tombstones included. */
+    notesForAccount: (accountId: string) => database.notes.where('accountId').equals(accountId).toArray(),
+
+    // ---------------- Queue ----------------
+
+    /** Items left `processing` by an interrupted run (closed tab, crash) become pending again. */
+    async resetInterrupted(): Promise<number> {
+      return database.syncQueue.where('status').equals('processing').modify({ status: 'pending' })
+    },
+
+    /** Queue items with nothing left to do anywhere (note gone, or a local-only note that was deleted). */
+    async cleanupOrphans(): Promise<void> {
+      await rw(async () => {
+        for (const item of await database.syncQueue.toArray()) {
+          const note = await database.notes.get(item.noteId)
+          const orphan = !note || (note.accountId === null && note.deletedAt !== null && note.driveFileId === null)
+          if (orphan && item.id !== undefined) await database.syncQueue.delete(item.id)
+        }
+      })
+    },
+
+    /** Items of this account that may run now, oldest first. */
+    async dueItems(accountId: string): Promise<SyncQueueItem[]> {
+      const items = await database.syncQueue.orderBy('id').toArray()
+      const due: SyncQueueItem[] = []
+      for (const item of items) {
+        if (item.status === 'processing' || item.nextAttemptAt > now()) continue
+        const note = await database.notes.get(item.noteId)
+        if (note?.accountId === accountId) due.push(item)
+      }
+      return due
+    },
+
+    /** Persists the attempt *before* the remote call. */
+    async markProcessing(itemId: number): Promise<void> {
+      await database.transaction('rw', database.syncQueue, async () => {
+        const item = await database.syncQueue.get(itemId)
+        if (item) await database.syncQueue.update(itemId, { status: 'processing', retryCount: item.retryCount + 1, lastAttemptAt: now() })
+      })
+    },
+
+    /**
+     * Remote success confirmed: removes the item, unless the note changed while
+     * it was being sent (then a new change is pending and the item stays).
+     */
+    async completeItem(itemId: number, noteId: string, sentVersion: number): Promise<void> {
+      await rw(async () => {
+        const item = await database.syncQueue.get(itemId)
+        if (!item) return
+        const note = await database.notes.get(noteId)
+        if (item.status === 'processing' && (!note || note.localVersion <= sentVersion)) {
+          await database.syncQueue.delete(itemId)
+        } else if (item.status === 'processing') {
+          await database.syncQueue.update(itemId, { status: 'pending', retryCount: 0, lastError: null, nextAttemptAt: now() })
+        }
+      })
+    },
+
+    async failItem(itemId: number, message: string): Promise<number> {
+      return database.transaction('rw', database.syncQueue, async () => {
+        const item = await database.syncQueue.get(itemId)
+        if (!item) return now()
+        const nextAttemptAt = now() + backoffDelay(item.retryCount, random)
+        // A local change during the attempt already reset the item to pending: keep that.
+        if (item.status === 'processing') await database.syncQueue.update(itemId, { status: 'failed', lastError: message, nextAttemptAt })
+        return nextAttemptAt
+      })
+    },
+
+    /** Gives the item back untouched (run cancelled, waiting on a conflict or on the next pull). */
+    async releaseItem(itemId: number, message: string | null = null): Promise<void> {
+      await database.syncQueue
+        .where('id')
+        .equals(itemId)
+        .and((i) => i.status === 'processing')
+        .modify({ status: 'pending', lastError: message })
+    },
+
+    /** Removes an item that has nothing to do (already synced) without touching a running one. */
+    async dropIfIdle(noteId: string): Promise<void> {
+      await rw(() => dropQueueItem(noteId))
+    },
+
+    // ---------------- Notes ----------------
+
+    /** Upload confirmed: the sent snapshot becomes the new base. */
+    async recordUploaded(noteId: string, sent: SentSnapshot, remote: DriveFile): Promise<void> {
+      await rw(async () => {
+        const note = await database.notes.get(noteId)
+        if (!note) return
+        await database.notes.update(noteId, {
+          ...remoteBase(remote),
+          syncedContentHash: md5(sent.content),
+          syncedTitle: sent.title,
+          syncedVersion: Math.max(note.syncedVersion, sent.localVersion),
+          syncStatus: note.syncStatus === 'conflict' ? 'conflict' : note.localVersion <= sent.localVersion ? 'synced' : 'pending',
+        })
+      })
+    },
+
+    /** Remote deletion confirmed (trashed, or already gone). The tombstone stays. */
+    async recordDeleted(noteId: string, sentVersion: number, remote: DriveFile | null): Promise<void> {
+      await rw(async () => {
+        const note = await database.notes.get(noteId)
+        if (!note) return
+        await database.notes.update(noteId, {
+          ...(remote ? { remoteVersion: remote.version ?? null, remoteModifiedTime: remote.modifiedTime ?? null } : {}),
+          syncedVersion: Math.max(note.syncedVersion, sentVersion),
+          syncStatus: note.localVersion <= sentVersion ? 'synced' : 'pending',
+        })
+      })
+    },
+
+    /** A note that exists only in Drive: create it locally, linked to the account. */
+    async createFromRemote(accountId: string, noteId: string, remote: DriveFile, content: string): Promise<boolean> {
+      return rw(async () => {
+        if (await database.notes.get(noteId)) return false
+        const timestamp = now()
+        const title = titleFromFileName(remote.name)
+        await database.notes.add({
+          id: noteId,
+          title,
+          content,
+          createdAt: Date.parse(remote.createdTime) || timestamp,
+          updatedAt: Date.parse(remote.modifiedTime ?? '') || timestamp,
+          deletedAt: null,
+          accountId,
+          ...remoteBase(remote),
+          syncStatus: 'synced',
+          localVersion: 1,
+          syncedVersion: 1,
+          syncedContentHash: md5(content),
+          syncedTitle: title,
+          conflict: null,
+        })
+        return true
+      })
+    },
+
+    /**
+     * Applies remote content/title to a note with no local changes (also
+     * revives a synced tombstone restored elsewhere). Gives up if the note
+     * changed since `expectedVersion`.
+     */
+    async applyRemote(
+      noteId: string,
+      expectedVersion: number,
+      next: { title: string; content: string },
+      remote: DriveFile,
+    ): Promise<boolean> {
+      return rw(async () => {
+        const note = await database.notes.get(noteId)
+        if (!note || note.localVersion !== expectedVersion) return false
+        const localVersion = note.localVersion + 1
+        await database.notes.update(noteId, {
+          title: next.title,
+          content: next.content,
+          deletedAt: null,
+          updatedAt: Date.parse(remote.modifiedTime ?? '') || now(),
+          ...remoteBase(remote),
+          localVersion,
+          syncedVersion: localVersion,
+          syncedContentHash: md5(next.content),
+          syncedTitle: next.title,
+          syncStatus: 'synced',
+          conflict: null,
+        })
+        await dropQueueItem(noteId)
+        return true
+      })
+    },
+
+    /**
+     * Both sides changed but without a content conflict: keep the merged
+     * values locally and move the base to the current remote. The note stays
+     * pending so the merge is uploaded.
+     */
+    async mergeRemote(
+      noteId: string,
+      expectedVersion: number,
+      next: { title: string; content: string },
+      remote: DriveFile,
+      remoteContent: string | null,
+    ): Promise<boolean> {
+      return rw(async () => {
+        const note = await database.notes.get(noteId)
+        if (!note || note.localVersion !== expectedVersion) return false
+        const changed = next.content !== note.content || next.title !== note.title
+        await database.notes.update(noteId, {
+          title: next.title,
+          content: next.content,
+          ...remoteBase(remote),
+          syncedContentHash: remoteContent !== null ? md5(remoteContent) : note.syncedContentHash,
+          syncedTitle: titleFromFileName(remote.name),
+          ...(changed ? { localVersion: note.localVersion + 1, updatedAt: now() } : {}),
+          syncStatus: 'pending',
+        })
+        await enqueue(database, noteId, 'upsert', now())
+        return true
+      })
+    },
+
+    /** The file was trashed or removed in Drive and the note had no local changes. */
+    async applyRemoteDeletion(noteId: string, expectedVersion: number, remote: DriveFile | null): Promise<boolean> {
+      return rw(async () => {
+        const note = await database.notes.get(noteId)
+        if (!note || note.localVersion !== expectedVersion || note.deletedAt !== null) return false
+        await addRevision({
+          noteId,
+          accountId: note.accountId,
+          title: note.title,
+          content: note.content,
+          source: 'local',
+          reason: 'deleted-remotely',
+        })
+        const localVersion = note.localVersion + 1
+        await database.notes.update(noteId, {
+          deletedAt: now(),
+          localVersion,
+          syncedVersion: localVersion,
+          syncStatus: 'synced',
+          ...(remote ? { remoteVersion: remote.version ?? null, remoteModifiedTime: remote.modifiedTime ?? null } : {}),
+        })
+        await dropQueueItem(noteId)
+        return true
+      })
+    },
+
+    /** Deleted on both sides: nothing left to do. */
+    async finalizeBothDeleted(noteId: string, remote: DriveFile | null): Promise<void> {
+      await rw(async () => {
+        const note = await database.notes.get(noteId)
+        if (!note || note.deletedAt === null) return
+        await database.notes.update(noteId, {
+          syncedVersion: note.localVersion,
+          syncStatus: 'synced',
+          ...(remote ? { remoteVersion: remote.version ?? null } : {}),
+        })
+        await dropQueueItem(noteId)
+      })
+    },
+
+    /** Concurrent change: keep both versions (note.conflict + recovery copies). */
+    async raiseConflict(
+      noteId: string,
+      expectedVersion: number,
+      conflict: Omit<NoteConflict, 'detectedAt'>,
+    ): Promise<boolean> {
+      return rw(async () => {
+        const note = await database.notes.get(noteId)
+        if (!note || note.localVersion !== expectedVersion) return false
+        await addRevision({
+          noteId,
+          accountId: note.accountId,
+          title: note.title,
+          content: note.content,
+          source: 'local',
+          reason: 'conflict-detected',
+        })
+        if (conflict.remoteContent !== null) {
+          await addRevision({
+            noteId,
+            accountId: note.accountId,
+            title: conflict.remoteTitle ?? note.title,
+            content: conflict.remoteContent,
+            source: 'remote',
+            reason: 'conflict-detected',
+          })
+        }
+        await database.notes.update(noteId, { conflict: { ...conflict, detectedAt: now() }, syncStatus: 'conflict' })
+        return true
+      })
+    },
+
+    /**
+     * The account's folder is gone (deleted by the user). Nothing is deleted
+     * locally: live notes are re-uploaded to the new folder, and tombstones
+     * have nothing left to delete.
+     */
+    async relinkAfterFolderLoss(accountId: string): Promise<void> {
+      await rw(async () => {
+        const timestamp = now()
+        for (const note of await database.notes.where('accountId').equals(accountId).toArray()) {
+          const reset = {
+            driveFileId: null,
+            remoteMd5: null,
+            remoteName: null,
+            remoteVersion: null,
+            remoteModifiedTime: null,
+            syncedContentHash: null,
+            syncedTitle: null,
+          }
+          if (note.deletedAt !== null) {
+            await database.notes.update(note.id, { ...reset, syncedVersion: note.localVersion, syncStatus: 'synced' })
+            await dropQueueItem(note.id, false)
+          } else {
+            await database.notes.update(note.id, {
+              ...reset,
+              syncedVersion: 0,
+              syncStatus: note.syncStatus === 'conflict' ? 'conflict' : 'pending',
+            })
+            await enqueue(database, note.id, 'upsert', timestamp)
+          }
+        }
+      })
+    },
+  }
+}
+
+export type SyncStore = ReturnType<typeof createSyncStore>

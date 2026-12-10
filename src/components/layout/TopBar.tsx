@@ -1,0 +1,42 @@
+import { NotebookPen, PanelLeftOpen, Settings } from 'lucide-react'
+import { useWorkspace } from '@/app/providers/WorkspaceProvider'
+import { AppMenu } from '@/components/layout/AppMenu'
+import { SyncIndicator } from '@/components/sync/SyncIndicator'
+import { Button } from '@/components/ui/button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+
+export function TopBar() {
+  const { sidebarOpen, setSidebarOpen, setDialog, isMobile } = useWorkspace()
+  const showToggle = isMobile || !sidebarOpen
+
+  return (
+    <header className="flex h-10 shrink-0 items-center gap-1 border-b bg-chrome px-2">
+      {showToggle && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button variant="ghost" size="icon-sm" aria-label="Mostrar anotações" onClick={() => setSidebarOpen(true)}>
+              <PanelLeftOpen />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>Mostrar anotações</TooltipContent>
+        </Tooltip>
+      )}
+      <div className="flex items-center gap-1.5 px-1.5 select-none">
+        <NotebookPen className="size-4 text-primary" aria-hidden />
+        <span className="hidden text-sm font-semibold sm:inline">DrivePad</span>
+      </div>
+      <AppMenu />
+      <div className="ml-auto flex items-center gap-0.5">
+        <SyncIndicator />
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button variant="ghost" size="icon-sm" aria-label="Configurações" onClick={() => setDialog({ type: 'settings' })}>
+              <Settings />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>Configurações</TooltipContent>
+        </Tooltip>
+      </div>
+    </header>
+  )
+}

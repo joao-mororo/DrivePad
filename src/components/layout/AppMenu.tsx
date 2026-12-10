@@ -1,0 +1,164 @@
+import { useWorkspace } from '@/app/providers/WorkspaceProvider'
+import { useTheme } from '@/app/providers/ThemeProvider'
+import {
+  Menubar,
+  MenubarCheckboxItem,
+  MenubarContent,
+  MenubarItem,
+  MenubarMenu,
+  MenubarRadioGroup,
+  MenubarRadioItem,
+  MenubarSeparator,
+  MenubarShortcut,
+  MenubarSub,
+  MenubarSubContent,
+  MenubarSubTrigger,
+  MenubarTrigger,
+} from '@/components/ui/menubar'
+import { useGoogleAccount } from '@/features/authentication/useGoogleAccount'
+import { useSettings } from '@/features/settings/useSettings'
+import { useSyncScheduler } from '@/features/sync/useSync'
+import { syncScheduler } from '@/services/sync'
+import * as editor from '@/lib/editorCommands'
+import { settingsRepository } from '@/services/storage/settingsRepository'
+import { DEFAULT_SETTINGS, type ThemePreference } from '@/types/settings'
+import { setFontSize } from '@/features/settings/settingsActions'
+import { shortcut } from '@/utils/platform'
+import { notepadTimestamp } from '@/utils/text'
+
+export function AppMenu() {
+  const ws = useWorkspace()
+  const { settings } = useSettings()
+  const { preference, setTheme } = useTheme()
+  const { wordWrap, showStatusBar, fontSize } = settings.preferences
+  const textarea = () => ws.editorRef.current?.textarea ?? null
+  const hasNote = ws.activeNote !== null
+  const { state: account } = useGoogleAccount()
+  const sync = useSyncScheduler()
+
+  return (
+    <Menubar className="h-7 border-none bg-transparent p-0 shadow-none">
+      <MenubarMenu>
+        <MenubarTrigger className="font-normal">Arquivo</MenubarTrigger>
+        <MenubarContent>
+          <MenubarItem onSelect={() => void ws.createNote()}>
+            Nova anotação <MenubarShortcut>{shortcut('Mod', 'N')}</MenubarShortcut>
+          </MenubarItem>
+          <MenubarItem onSelect={() => ws.setDialog({ type: 'quick-open' })}>
+            Abrir… <MenubarShortcut>{shortcut('Mod', 'O')}</MenubarShortcut>
+          </MenubarItem>
+          <MenubarItem disabled={!hasNote} onSelect={() => void ws.saveNow()}>
+            Salvar <MenubarShortcut>{shortcut('Mod', 'S')}</MenubarShortcut>
+          </MenubarItem>
+          <MenubarItem disabled={!hasNote} onSelect={() => void ws.downloadActive()}>
+            Baixar como .txt
+          </MenubarItem>
+          <MenubarSeparator />
+          <MenubarItem
+            disabled={!hasNote}
+            onSelect={() => ws.activeNote && ws.setDialog({ type: 'rename', noteId: ws.activeNote.id })}
+          >
+            Renomear <MenubarShortcut>F2</MenubarShortcut>
+          </MenubarItem>
+          <MenubarItem
+            variant="destructive"
+            disabled={!hasNote}
+            onSelect={() => ws.activeNote && void ws.deleteNote(ws.activeNote.id)}
+          >
+            Excluir
+          </MenubarItem>
+          <MenubarSeparator />
+          {account.status === 'connected' && (
+            <MenubarItem disabled={sync.running} onSelect={() => void syncScheduler.syncNow()}>
+              Sincronizar agora
+            </MenubarItem>
+          )}
+          <MenubarItem onSelect={() => ws.setDialog({ type: 'revisions' })}>Versões guardadas…</MenubarItem>
+          <MenubarSeparator />
+          <MenubarItem onSelect={() => ws.setDialog({ type: 'settings' })}>
+            Configurações <MenubarShortcut>{shortcut('Mod', ',')}</MenubarShortcut>
+          </MenubarItem>
+        </MenubarContent>
+      </MenubarMenu>
+
+      <MenubarMenu>
+        <MenubarTrigger className="font-normal">Editar</MenubarTrigger>
+        <MenubarContent>
+          <MenubarItem onSelect={() => editor.undo(textarea())}>
+            Desfazer <MenubarShortcut>{shortcut('Mod', 'Z')}</MenubarShortcut>
+          </MenubarItem>
+          <MenubarItem onSelect={() => editor.redo(textarea())}>
+            Refazer <MenubarShortcut>{shortcut('Mod', 'Y')}</MenubarShortcut>
+          </MenubarItem>
+          <MenubarSeparator />
+          <MenubarItem onSelect={() => void editor.cut(textarea())}>
+            Recortar <MenubarShortcut>{shortcut('Mod', 'X')}</MenubarShortcut>
+          </MenubarItem>
+          <MenubarItem onSelect={() => void editor.copy(textarea())}>
+            Copiar <MenubarShortcut>{shortcut('Mod', 'C')}</MenubarShortcut>
+          </MenubarItem>
+          <MenubarItem onSelect={() => void editor.paste(textarea())}>
+            Colar <MenubarShortcut>{shortcut('Mod', 'V')}</MenubarShortcut>
+          </MenubarItem>
+          <MenubarSeparator />
+          <MenubarItem onSelect={() => ws.setFindOpen(true)}>
+            Localizar <MenubarShortcut>{shortcut('Mod', 'F')}</MenubarShortcut>
+          </MenubarItem>
+          <MenubarSeparator />
+          <MenubarItem onSelect={() => editor.selectAll(textarea())}>
+            Selecionar tudo <MenubarShortcut>{shortcut('Mod', 'A')}</MenubarShortcut>
+          </MenubarItem>
+          <MenubarItem onSelect={() => editor.insertText(textarea(), notepadTimestamp(new Date()))}>
+            Hora/Data <MenubarShortcut>F5</MenubarShortcut>
+          </MenubarItem>
+        </MenubarContent>
+      </MenubarMenu>
+
+      <MenubarMenu>
+        <MenubarTrigger className="font-normal">Exibir</MenubarTrigger>
+        <MenubarContent>
+          <MenubarCheckboxItem checked={ws.sidebarOpen} onCheckedChange={(v) => ws.setSidebarOpen(v)}>
+            Painel de anotações <MenubarShortcut>{shortcut('Mod', 'B')}</MenubarShortcut>
+          </MenubarCheckboxItem>
+          <MenubarCheckboxItem
+            checked={showStatusBar}
+            onCheckedChange={(v) => void settingsRepository.updatePreferences({ showStatusBar: v })}
+          >
+            Barra de status
+          </MenubarCheckboxItem>
+          <MenubarCheckboxItem
+            checked={wordWrap}
+            onCheckedChange={(v) => void settingsRepository.updatePreferences({ wordWrap: v })}
+          >
+            Quebra automática de linha
+          </MenubarCheckboxItem>
+          <MenubarSeparator />
+          <MenubarSub>
+            <MenubarSubTrigger>Zoom</MenubarSubTrigger>
+            <MenubarSubContent>
+              <MenubarItem onSelect={() => setFontSize(fontSize + 1)}>
+                Ampliar <MenubarShortcut>{shortcut('Mod', '+')}</MenubarShortcut>
+              </MenubarItem>
+              <MenubarItem onSelect={() => setFontSize(fontSize - 1)}>
+                Reduzir <MenubarShortcut>{shortcut('Mod', '-')}</MenubarShortcut>
+              </MenubarItem>
+              <MenubarItem onSelect={() => setFontSize(DEFAULT_SETTINGS.preferences.fontSize)}>
+                Restaurar zoom padrão <MenubarShortcut>{shortcut('Mod', '0')}</MenubarShortcut>
+              </MenubarItem>
+            </MenubarSubContent>
+          </MenubarSub>
+          <MenubarSub>
+            <MenubarSubTrigger>Tema</MenubarSubTrigger>
+            <MenubarSubContent>
+              <MenubarRadioGroup value={preference} onValueChange={(v) => setTheme(v as ThemePreference)}>
+                <MenubarRadioItem value="light">Claro</MenubarRadioItem>
+                <MenubarRadioItem value="dark">Escuro</MenubarRadioItem>
+                <MenubarRadioItem value="system">Padrão do sistema</MenubarRadioItem>
+              </MenubarRadioGroup>
+            </MenubarSubContent>
+          </MenubarSub>
+        </MenubarContent>
+      </MenubarMenu>
+    </Menubar>
+  )
+}

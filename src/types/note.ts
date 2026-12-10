@@ -1,0 +1,85 @@
+export type SyncStatus = 'pending' | 'syncing' | 'synced' | 'error' | 'conflict'
+
+/**
+ * Remote version kept aside when a concurrent change is detected.
+ * - `modified`: content changed locally and in Drive.
+ * - `deleted-remotely`: changed locally, but trashed/removed in Drive.
+ * - `modified-after-delete`: deleted locally, but changed in Drive.
+ */
+export interface NoteConflict {
+  kind: 'modified' | 'deleted-remotely' | 'modified-after-delete'
+  remoteTitle: string | null
+  remoteContent: string | null
+  remoteMd5: string | null
+  remoteName: string | null
+  remoteVersion: string | null
+  remoteModifiedTime: string | null
+  detectedAt: number
+}
+
+/** A copy of a note's text kept for recovery (conflicts, remote deletions). */
+export interface NoteRevision {
+  id?: number
+  noteId: string
+  accountId: string | null
+  title: string
+  content: string
+  source: 'local' | 'remote'
+  /**
+   * `replaced-while-editing`: a version that arrived (sync, another tab) while
+   * this device had unsaved typing on the same note, and was replaced by it.
+   */
+  reason: 'conflict-detected' | 'conflict-resolved' | 'deleted-remotely' | 'replaced-while-editing'
+  createdAt: number
+}
+
+export interface Note {
+  id: string
+  title: string
+  content: string
+  createdAt: number
+  updatedAt: number
+  /** Tombstone: set when the note is deleted, so the deletion can propagate. */
+  deletedAt: number | null
+  /**
+   * Google account (Drive permissionId) this note syncs with; null = local only.
+   * Never changes once the note has a driveFileId (docs/ARCHITECTURE.md §8.1).
+   */
+  accountId: string | null
+  driveFileId: string | null
+  syncStatus: SyncStatus
+  /** Incremented on every local change (content, title, deletion, restore). */
+  localVersion: number
+  /** Last localVersion confirmed by the remote store. */
+  syncedVersion: number
+  // --- Three-way base, written on every successful sync (§8.2) ---
+  /** md5Checksum of the remote file at the last sync. */
+  remoteMd5: string | null
+  /** Remote file name at the last sync. */
+  remoteName: string | null
+  /** Drive `version` at the last sync. */
+  remoteVersion: string | null
+  remoteModifiedTime: string | null
+  /** MD5 of the local content at the last sync. */
+  syncedContentHash: string | null
+  /** Local title at the last sync. */
+  syncedTitle: string | null
+  conflict: NoteConflict | null
+}
+
+export type SyncOperation = 'upsert' | 'delete'
+export type SyncQueueStatus = 'pending' | 'processing' | 'failed'
+
+export interface SyncQueueItem {
+  id?: number
+  noteId: string
+  operation: SyncOperation
+  createdAt: number
+  /** Attempts started since the last local change (reset by every new change). */
+  retryCount: number
+  lastAttemptAt?: number | null
+  status: SyncQueueStatus
+  /** Epoch ms before which the item must not be retried (backoff). */
+  nextAttemptAt: number
+  lastError: string | null
+}

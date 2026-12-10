@@ -1,0 +1,40 @@
+/** The Google account connected to DrivePad, as stored locally. */
+export interface DriveAccount {
+  /** Drive `about.user.permissionId`: stable per Google account; the key for everything remote. */
+  accountId: string
+  email: string
+  displayName: string
+  photoUrl: string | null
+  /** ID of this account's DrivePad folder. The folder is always referenced by ID, never by name. */
+  folderId: string | null
+  /** When the folder was last confirmed to exist and be usable (epoch ms). */
+  folderCheckedAt: number | null
+  /** True for the account currently connected on this device (at most one). */
+  connected: boolean
+  connectedAt: number
+  disconnectedAt: number | null
+  /** When the user decided which pre-existing local notes to link to this account (null = not asked yet). */
+  linkDecisionAt: number | null
+}
+
+/** Drive file metadata. Note fields are present for files, not folders. */
+export interface DriveFile {
+  id: string
+  name: string
+  mimeType: string
+  createdTime: string
+  trashed: boolean
+  appProperties?: Record<string, string>
+  parents?: string[]
+  md5Checksum?: string
+  /** Monotonic per-file change counter (int64 as string). */
+  version?: string
+  modifiedTime?: string
+}
+
+export interface DriveUser {
+  permissionId: string
+  emailAddress: string
+  displayName: string
+  photoLink?: string
+}
