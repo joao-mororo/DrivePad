@@ -36,6 +36,7 @@ export type WorkspaceDialog =
   /** Without noteId: pick among the notes in conflict. */
   | { type: 'conflict'; noteId?: string }
   | { type: 'revisions' }
+  | { type: 'install' }
   | null
 
 interface WorkspaceContextValue {

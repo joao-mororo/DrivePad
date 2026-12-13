@@ -3,9 +3,16 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="description" content="DrivePad: um bloco de notas simples, offline e sincronizado com o Google Drive." />
     <meta name="theme-color" content="#f3f3f3" />
+    <!-- Installed app on iOS: own window, title under the icon, status bar over the light chrome. -->
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="DrivePad" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <title>DrivePad</title>
     <script>
       // Apply the saved theme before first paint (mirrored from IndexedDB by ThemeProvider).

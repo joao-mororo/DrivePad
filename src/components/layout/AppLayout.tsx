@@ -3,6 +3,8 @@ import { Sidebar } from '@/components/layout/Sidebar'
 import { TopBar } from '@/components/layout/TopBar'
 import { QuickOpenDialog } from '@/components/notes/QuickOpenDialog'
 import { RenameNoteDialog } from '@/components/notes/RenameNoteDialog'
+import { AppUpdatePrompt } from '@/components/pwa/AppUpdatePrompt'
+import { InstallDialog } from '@/components/pwa/InstallDialog'
 import { SettingsDialog } from '@/components/settings/SettingsDialog'
 import { ConflictDialog } from '@/components/sync/ConflictDialog'
 import { LinkNotesDialog } from '@/components/sync/LinkNotesDialog'
@@ -11,8 +13,9 @@ import { useKeyboardShortcuts } from '@/hooks/useKeyboardShortcuts'
 
 export function AppLayout() {
   useKeyboardShortcuts()
+  // Safe areas: notch, rounded corners and home indicator on installed mobile apps (0 elsewhere).
   return (
-    <div className="flex h-dvh flex-col overflow-hidden">
+    <div className="flex h-dvh flex-col overflow-hidden pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
       <TopBar />
       <div className="flex min-h-0 flex-1">
         <Sidebar />
@@ -26,6 +29,8 @@ export function AppLayout() {
       <ConflictDialog />
       <RevisionsDialog />
       <LinkNotesDialog />
+      <InstallDialog />
+      <AppUpdatePrompt />
     </div>
   )
 }

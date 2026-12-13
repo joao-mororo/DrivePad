@@ -10,7 +10,7 @@ export function TopBar() {
   const showToggle = isMobile || !sidebarOpen
 
   return (
-    <header className="flex h-10 shrink-0 items-center gap-1 border-b bg-chrome px-2">
+    <header className="flex h-[calc(2.5rem+env(safe-area-inset-top))] shrink-0 items-center gap-1 border-b bg-chrome px-2 pt-[env(safe-area-inset-top)]">
       {showToggle && (
         <Tooltip>
           <TooltipTrigger asChild>

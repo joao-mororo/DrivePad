@@ -19,6 +19,8 @@ import { useGoogleAccount } from '@/features/authentication/useGoogleAccount'
 import { useSettings } from '@/features/settings/useSettings'
 import { useSyncScheduler } from '@/features/sync/useSync'
 import { syncScheduler } from '@/services/sync'
+import { appInstall } from '@/services/pwa/install'
+import { useSyncExternalStore } from 'react'
 import * as editor from '@/lib/editorCommands'
 import { settingsRepository } from '@/services/storage/settingsRepository'
 import { DEFAULT_SETTINGS, type ThemePreference } from '@/types/settings'
@@ -35,6 +37,7 @@ export function AppMenu() {
   const hasNote = ws.activeNote !== null
   const { state: account } = useGoogleAccount()
   const sync = useSyncScheduler()
+  const install = useSyncExternalStore(appInstall.subscribe, appInstall.getState)
 
   return (
     <Menubar className="h-7 border-none bg-transparent p-0 shadow-none">
@@ -75,6 +78,20 @@ export function AppMenu() {
           )}
           <MenubarItem onSelect={() => ws.setDialog({ type: 'revisions' })}>Versões guardadas…</MenubarItem>
           <MenubarSeparator />
+          {!install.installed && (
+            <>
+              <MenubarItem
+                onSelect={() => {
+                  // The browser's own prompt when it offers one; otherwise, instructions.
+                  if (install.canPrompt) void appInstall.prompt()
+                  else ws.setDialog({ type: 'install' })
+                }}
+              >
+                Instalar o DrivePad…
+              </MenubarItem>
+              <MenubarSeparator />
+            </>
+          )}
           <MenubarItem onSelect={() => ws.setDialog({ type: 'settings' })}>
             Configurações <MenubarShortcut>{shortcut('Mod', ',')}</MenubarShortcut>
           </MenubarItem>

@@ -51,7 +51,7 @@ export function Sidebar() {
         aria-label="Anotações"
         className={cn(
           'flex w-64 shrink-0 flex-col border-r bg-chrome',
-          isMobile && 'fixed inset-y-0 left-0 z-40 w-[min(18rem,85vw)] shadow-xl animate-in slide-in-from-left duration-150',
+          isMobile && 'fixed inset-y-0 left-0 z-40 w-[min(18rem,85vw)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] shadow-xl animate-in slide-in-from-left duration-150',
         )}
         onKeyDown={(e) => {
           if (isMobile && e.key === 'Escape') setSidebarOpen(false)

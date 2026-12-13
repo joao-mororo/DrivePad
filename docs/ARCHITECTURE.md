@@ -88,7 +88,7 @@ O plano original desta seção foi substituído pela implementação descrita na
 
 - **Fase 1: fundação e editor local.** Concluída (ver seção 6).
 - **Fase 2: Google.** Concluída: autenticação e pasta do DrivePad (seção 7), sincronização bidirecional, fila persistente, conflitos e versões guardadas (seção 8, banco versão 3).
-- **Fase 3: PWA.** vite-plugin-pwa (`generateSW`), precache do app shell, `navigateFallback`, manifest e ícones, `NetworkOnly` para `googleapis.com`, carregamento tardio do script do GIS (falha de forma controlada quando offline).
+- **Fase 3: PWA.** Concluída: manifest, ícones próprios, precache do app shell, atualização controlada pelo usuário e instalação nativa. Detalhes em [PWA.md](PWA.md).
 - **Fase 4: refinamento.** Busca no conteúdo, histórico de revisões, limpeza de tombstones, testes de cenários de falha.
 
 ## 6. Decisões da Fase 1

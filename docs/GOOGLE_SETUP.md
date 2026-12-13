@@ -9,7 +9,7 @@ O DrivePad funciona sem esta configuração (somente local). Para conectar conta
    - Escopo: `https://www.googleapis.com/auth/drive.file`. É um escopo não sensível, então não exige verificação do Google.
    - Enquanto o app estiver em modo de teste, adicione as contas que vão usá-lo em *Usuários de teste*.
 4. **Credenciais:** *Criar credenciais → ID do cliente OAuth*, tipo **Aplicativo da Web**.
-   - *Origens JavaScript autorizadas*: `http://localhost:5173` e o domínio de produção (por exemplo, `https://drivepad.exemplo.com`).
+   - *Origens JavaScript autorizadas*: `http://localhost:5173`, `http://localhost:4173` (build de produção com o PWA) e o domínio de produção (por exemplo, `https://drivepad.exemplo.com`).
    - *URIs de redirecionamento*: deixe vazio. O modelo de token do Google Identity Services usa popup.
    - **Não** crie nem use *client secret*: o app roda inteiro no navegador.
 5. Copie `.env.example` para `.env.local` e preencha:
