@@ -1,7 +1,7 @@
 import { titleFromFileName, toFileName } from '@/features/notes/noteRules'
 import { AppFolderError, createAppFolderService } from '@/services/google/appFolder'
 import { NOTE_ID_KEY, type DriveApi } from '@/services/google/driveClient'
-import { AuthRequiredError, DriveApiError } from '@/services/google/driveErrors'
+import { authLossOf, DriveApiError, type AuthLossReason } from '@/services/google/driveErrors'
 import type { AccountsRepository } from '@/services/storage/accountsRepository'
 import type { DriveFile } from '@/types/google'
 import type { Note } from '@/types/note'
@@ -22,6 +22,8 @@ export interface SyncRunResult {
   /** Earliest time a failed operation may be retried. */
   retryAt: number | null
   message: string | null
+  /** With `needs-auth`: why the token is unusable. */
+  authReason?: AuthLossReason
 }
 
 export const SYNC_LOCK = 'drivepad:sync'
@@ -42,26 +44,35 @@ const isNoteFile = (f: DriveFile) => typeof f.appProperties?.[NOTE_ID_KEY] === '
 
 /** Errors that mean "stop this run and try later" rather than "this one operation is bad". */
 function isRunFatal(error: unknown): boolean {
-  if (error instanceof AuthRequiredError || error instanceof AppFolderError) return true
-  return error instanceof DriveApiError && (error.kind === 'auth' || error.retryable)
+  if (authLossOf(error) || error instanceof AppFolderError) return true
+  return error instanceof DriveApiError && error.retryable
 }
 
+/** Only a lost token means `needs-auth`: network, quota and server failures never do. */
 function statusFor(error: unknown): SyncRunStatus {
   if (error instanceof Cancelled) return 'cancelled'
-  if (error instanceof AuthRequiredError) return 'needs-auth'
-  if (error instanceof AppFolderError) return error.kind === 'auth' ? 'needs-auth' : error.kind === 'network' ? 'offline' : 'error'
-  if (error instanceof DriveApiError) return error.kind === 'auth' ? 'needs-auth' : error.kind === 'network' ? 'offline' : 'error'
+  if (authLossOf(error)) return 'needs-auth'
+  if (error instanceof AppFolderError || error instanceof DriveApiError) return error.kind === 'network' ? 'offline' : 'error'
   return 'error'
 }
 
+const AUTH_MESSAGES: Record<AuthLossReason, string> = {
+  'no-token': 'Autorização do Google necessária.',
+  expired: 'A autorização do Google expirou.',
+  rejected: 'O Google não aceitou mais a autorização.',
+  scope: 'O DrivePad não tem mais permissão de acesso ao Google Drive.',
+}
+
 function messageFor(error: unknown): string {
+  const lost = authLossOf(error)
+  if (lost) return AUTH_MESSAGES[lost]
   if (error instanceof AppFolderError) return error.message
   if (error instanceof DriveApiError) {
     if (error.kind === 'network') return 'Sem conexão com o Google Drive.'
     if (error.kind === 'rate-limit' || error.kind === 'server') return 'O Google Drive está indisponível no momento.'
+    if (error.kind === 'storage-quota') return 'O armazenamento do Google Drive está cheio.'
     if (error.kind === 'permission') return 'O Google Drive recusou a operação.'
   }
-  if (error instanceof AuthRequiredError) return 'A autorização do Google expirou.'
   return 'Erro inesperado na sincronização.'
 }
 
@@ -237,8 +248,9 @@ export function createSyncEngine({ drive, store, accounts, withLock = memoryLock
           if (outcome === 'done') await store.completeItem(item.id!, note.id, sent.localVersion)
           else await store.releaseItem(item.id!)
         } catch (error) {
-          if (error instanceof AuthRequiredError || (error instanceof DriveApiError && error.kind === 'auth')) {
-            await store.releaseItem(item.id!, 'Autorização necessária')
+          if (authLossOf(error)) {
+            // Not a failed attempt: the operation waits, untouched, for a new token.
+            await store.releaseItem(item.id!, 'Autorização necessária', { undoAttempt: true })
             throw error
           }
           result.failed++
@@ -360,6 +372,8 @@ export function createSyncEngine({ drive, store, accounts, withLock = memoryLock
       } catch (error) {
         result.status = statusFor(error)
         result.message = error instanceof Cancelled ? null : messageFor(error)
+        const lost = authLossOf(error)
+        if (lost && result.status === 'needs-auth') result.authReason = lost
         if (!(error instanceof Cancelled)) console.warn('Sync run stopped:', error)
       }
       return result

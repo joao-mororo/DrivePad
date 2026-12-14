@@ -1,5 +1,5 @@
 import type { DriveFile, DriveUser } from '@/types/google'
-import { DriveApiError } from './driveErrors'
+import { DriveApiError, type AuthLossReason } from './driveErrors'
 
 export const DRIVE_API = 'https://www.googleapis.com/drive/v3'
 export const FOLDER_MIME_TYPE = 'application/vnd.google-apps.folder'
@@ -98,11 +98,25 @@ export const childrenQuery = (folderId: string) => `'${assertDriveId(folderId)}'
 export interface DriveClientOptions {
   /** Returns a valid OAuth access token or throws AuthRequiredError. */
   getAccessToken(): Promise<string>
+  /**
+   * Google refused `token` (401, or a scope error). The auth layer decides the
+   * cause from its own token state and drops the token; `stale` means a newer
+   * token exists and the request may be retried once with it.
+   */
+  onTokenRejected?(
+    token: string,
+    kind: 'auth' | 'scope',
+    info: { httpStatus: number; apiReason: string | null },
+  ): { stale: true } | { stale: false; cause: AuthLossReason }
   fetch?: typeof fetch
 }
 
-export function createDriveClient({ getAccessToken, fetch: fetchImpl = fetch }: DriveClientOptions): DriveApi {
-  async function send(url: string, init: RequestInit = {}): Promise<Response> {
+interface GoogleErrorBody {
+  error?: { message?: string; errors?: { reason?: string }[]; details?: { reason?: string }[] }
+}
+
+export function createDriveClient({ getAccessToken, onTokenRejected, fetch: fetchImpl = fetch }: DriveClientOptions): DriveApi {
+  async function send(url: string, init: RequestInit = {}, retried = false): Promise<Response> {
     const token = await getAccessToken()
     let response: Response
     try {
@@ -117,19 +131,27 @@ export function createDriveClient({ getAccessToken, fetch: fetchImpl = fetch }: 
     } catch (error) {
       throw new DriveApiError('network', 0, error instanceof Error ? error.message : 'Falha de rede')
     }
-    if (!response.ok) {
-      let reason: string | null = null
-      let message = `Drive respondeu ${response.status}`
-      try {
-        const body = (await response.json()) as { error?: { message?: string; errors?: { reason?: string }[] } }
-        reason = body.error?.errors?.[0]?.reason ?? null
-        message = body.error?.message ?? message
-      } catch {
-        // Non-JSON error body: keep the status-based message.
-      }
-      throw DriveApiError.fromResponse(response.status, reason, message)
+    if (response.ok) return response
+
+    let reason: string | null = null
+    let detailReasons: string[] = []
+    let message = `Drive respondeu ${response.status}`
+    try {
+      const body = (await response.json()) as GoogleErrorBody
+      reason = body.error?.errors?.[0]?.reason ?? null
+      detailReasons = (body.error?.details ?? []).flatMap((d) => (d.reason ? [d.reason] : []))
+      message = body.error?.message ?? message
+    } catch {
+      // Non-JSON error body: keep the status-based message.
     }
-    return response
+    const error = DriveApiError.fromResponse(response.status, reason, message, detailReasons)
+    if ((error.kind === 'auth' || error.kind === 'scope') && onTokenRejected) {
+      const outcome = onTokenRejected(token, error.kind, { httpStatus: response.status, apiReason: reason })
+      // Renewed while this request was in flight: one retry with the new token.
+      if (outcome.stale && !retried) return send(url, init, true)
+      if (!outcome.stale) throw error.withAuthCause(outcome.cause)
+    }
+    throw error
   }
 
   async function request<T>(path: string, init: RequestInit = {}, base = DRIVE_API): Promise<T> {

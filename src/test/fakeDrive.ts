@@ -282,6 +282,14 @@ export function fakeAuth(initialUser: DriveUser | null = null) {
       return tokenFor(current)
     },
     hasValidToken: () => current !== null,
+    reportRejected(token: string, kind: 'auth' | 'scope') {
+      if (current && tokenFor(current) !== token) return { stale: true as const }
+      current = null
+      return { stale: false as const, cause: kind === 'scope' ? ('scope' as const) : ('rejected' as const) }
+    },
+    forget() {
+      current = null
+    },
     async signOut() {
       current = null
     },

@@ -122,13 +122,22 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
       })
     },
 
-    /** Gives the item back untouched (run cancelled, waiting on a conflict or on the next pull). */
-    async releaseItem(itemId: number, message: string | null = null): Promise<void> {
+    /**
+     * Gives the item back (waiting on a conflict or on the next pull). With
+     * `undoAttempt` the attempt counted by `markProcessing` is taken back: the
+     * request never reached Drive in a usable way (no token), so it must not
+     * lengthen a later backoff.
+     */
+    async releaseItem(itemId: number, message: string | null = null, options: { undoAttempt?: boolean } = {}): Promise<void> {
       await database.syncQueue
         .where('id')
         .equals(itemId)
         .and((i) => i.status === 'processing')
-        .modify({ status: 'pending', lastError: message })
+        .modify((item) => {
+          item.status = 'pending'
+          item.lastError = message
+          if (options.undoAttempt) item.retryCount = Math.max(0, item.retryCount - 1)
+        })
     },
 
     /** Removes an item that has nothing to do (already synced) without touching a running one. */

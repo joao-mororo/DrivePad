@@ -1,10 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DrivePadDatabase } from '@/database/db'
 import { createAccountsRepository, type AccountsRepository } from '@/services/storage/accountsRepository'
 import { fakeAuth, FakeDrive } from '@/test/fakeDrive'
 import type { DriveUser } from '@/types/google'
 import { memoryLock } from '@/utils/lock'
-import { createAccountService } from './accountService'
+import { createAccountService, type AccountChannel, type AccountChannelMessage } from './accountService'
 import { DriveApiError } from './driveErrors'
 import { AuthCancelledError } from './googleAuth'
 
@@ -140,5 +140,136 @@ describe('without a configured client ID', () => {
     await service.init()
     expect(service.getState()).toEqual({ status: 'unconfigured' })
     expect(await service.connect()).toMatchObject({ ok: false })
+  })
+})
+
+describe('authorization loss and recovery', () => {
+  /** A BroadcastChannel between simulated tabs: a message reaches every tab but the sender. */
+  function channelBus() {
+    const tabs: ((m: AccountChannelMessage) => void)[] = []
+    return () => {
+      const own: ((m: AccountChannelMessage) => void)[] = []
+      const channel: AccountChannel = {
+        post: (m) => tabs.filter((l) => !own.includes(l)).forEach((l) => l(m)),
+        subscribe(listener) {
+          own.push(listener)
+          tabs.push(listener)
+        },
+      }
+      return channel
+    }
+  }
+
+  function tab(channel?: AccountChannel) {
+    const auth = fakeAuth()
+    const diagnostics = { recordNeedsAuth: vi.fn() }
+    const forget = vi.spyOn(auth, 'forget')
+    const service = createAccountService({
+      auth,
+      drive: drive.client(() => auth.getAccessToken()),
+      accounts,
+      withLock: memoryLock,
+      diagnostics,
+      channel,
+    })
+    return { auth, service, diagnostics, forget }
+  }
+
+  it('a slow startup read never overwrites a connection made meanwhile (init race)', async () => {
+    await accounts.connect(alice)
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const slowAccounts = { ...accounts, getConnected: async () => (await gate, accounts.getConnected()) }
+    const auth = fakeAuth()
+    const service = createAccountService({ auth, drive: drive.client(() => auth.getAccessToken()), accounts: slowAccounts, withLock: memoryLock })
+
+    const starting = service.init()
+    auth.nextUser = alice
+    await service.connect()
+    expect(service.getState().status).toBe('connected')
+
+    release()
+    await starting
+    expect(service.getState().status).toBe('connected')
+  })
+
+  it('startup restore is recorded as a no-token loss from startup', async () => {
+    await accounts.connect(alice)
+    const { service, diagnostics } = tab()
+    await service.init()
+    expect(service.getState()).toMatchObject({ status: 'needs-auth', reason: 'no-token' })
+    expect(diagnostics.recordNeedsAuth).toHaveBeenCalledWith('startup', 'no-token')
+  })
+
+  it('two clicks on connect open a single authorization and share the result', async () => {
+    const { auth, service } = tab()
+    auth.nextUser = alice
+    const [a, b] = await Promise.all([service.connect(), service.reauthorize()])
+    expect(a).toEqual({ ok: true })
+    expect(b).toEqual({ ok: true })
+    expect(auth.authorizeCalls).toHaveLength(1)
+    expect(drive.appFolders('alice')).toHaveLength(1)
+  })
+
+  it('markNeedsAuth keeps the reason and records it; ignored for another account', async () => {
+    const { auth, service, diagnostics } = tab()
+    auth.nextUser = alice
+    await service.connect()
+    service.markNeedsAuth('bob', 'expired')
+    expect(service.getState().status).toBe('connected')
+
+    service.markNeedsAuth('alice', 'expired')
+    expect(service.getState()).toMatchObject({ status: 'needs-auth', reason: 'expired', account: { accountId: 'alice' } })
+    expect(diagnostics.recordNeedsAuth).toHaveBeenCalledWith('sync', 'expired')
+  })
+
+  it('an insufficient scope during folder setup asks for authorization (reason scope)', async () => {
+    const { auth, service, diagnostics } = tab()
+    auth.nextUser = alice
+    drive.failNext('findAppFolders', new DriveApiError('scope', 403, 'Request had insufficient authentication scopes.'))
+    expect((await service.connect()).ok).toBe(false)
+    expect(service.getState()).toMatchObject({ status: 'needs-auth', reason: 'scope' })
+    expect(diagnostics.recordNeedsAuth).toHaveBeenCalledWith('folder-setup', 'scope')
+  })
+
+  it('a 403 permission error during folder setup is an error, not an authorization request', async () => {
+    const { auth, service, diagnostics } = tab()
+    auth.nextUser = alice
+    drive.failNext('findAppFolders', new DriveApiError('permission', 403, 'no'))
+    await service.connect()
+    expect(service.getState()).toMatchObject({ status: 'error', retryable: false })
+    expect(diagnostics.recordNeedsAuth).not.toHaveBeenCalled()
+  })
+
+  it('disconnecting in one tab disconnects the same account in the other tabs, without sharing tokens', async () => {
+    const newChannel = channelBus()
+    const a = tab(newChannel())
+    const b = tab(newChannel())
+    a.auth.nextUser = alice
+    await a.service.connect()
+    b.auth.nextUser = alice
+    await b.service.connect()
+
+    await a.service.disconnect()
+    expect(b.service.getState()).toEqual({ status: 'disconnected' })
+    expect(b.forget).toHaveBeenCalled()
+    expect(await b.auth.getAccessToken().catch((e: unknown) => e)).toBeInstanceOf(Error)
+  })
+
+  it('a disconnect notice for another account, or during a connection, is ignored', async () => {
+    const newChannel = channelBus()
+    const sender = newChannel()
+    const b = tab(newChannel())
+    b.auth.nextUser = alice
+    await b.service.connect()
+
+    sender.post({ type: 'disconnected', accountId: 'bob' })
+    expect(b.service.getState().status).toBe('connected')
+
+    b.auth.nextUser = alice
+    const reconnecting = b.service.reauthorize() // state is 'connecting' synchronously
+    sender.post({ type: 'disconnected', accountId: 'alice' })
+    await reconnecting
+    expect(b.service.getState().status).toBe('connected')
   })
 })

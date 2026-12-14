@@ -25,6 +25,8 @@ export type AppFolderErrorKind = DriveErrorKind | 'no-account'
 
 const MESSAGES: Record<AppFolderErrorKind, string> = {
   auth: 'A autorização do Google expirou. Conecte a conta novamente.',
+  scope: 'O DrivePad não tem mais permissão de acesso ao Google Drive. Autorize novamente.',
+  'storage-quota': 'O armazenamento do Google Drive está cheio. As anotações continuam salvas neste dispositivo.',
   permission: 'O Google Drive recusou o acesso à pasta DrivePad.',
   'rate-limit': 'O Google Drive está ocupado no momento. Tente novamente em instantes.',
   server: 'O Google Drive está indisponível no momento. Tente novamente em instantes.',
@@ -44,7 +46,7 @@ export class AppFolderError extends Error {
   }
 
   get retryable(): boolean {
-    return this.kind === 'network' || this.kind === 'rate-limit' || this.kind === 'server'
+    return this.kind === 'network' || this.kind === 'rate-limit' || this.kind === 'server' || this.kind === 'storage-quota'
   }
 }
 

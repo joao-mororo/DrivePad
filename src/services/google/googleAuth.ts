@@ -1,10 +1,16 @@
-import { AuthRequiredError } from './driveErrors'
+import type { AuthDiagnostics } from './authDiagnostics'
+import { AuthRequiredError, type AuthLossReason } from './driveErrors'
 
 /** Only access to files created by DrivePad itself (docs/ARCHITECTURE.md, R1). */
 export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file'
 const GIS_SRC = 'https://accounts.google.com/gsi/client'
-/** Renew a little before Google's expiry so requests never race it. */
-const EXPIRY_MARGIN_MS = 60_000
+/** A token this close to its expiry is not handed out, so requests never race it. */
+export const EXPIRY_MARGIN_MS = 60_000
+/**
+ * Google may never call back if the user closes the popup (GIS docs), so an
+ * authorization that has not finished by then is abandoned and can be retried.
+ */
+export const AUTHORIZE_TIMEOUT_MS = 3 * 60_000
 
 export function getGoogleClientId(): string | null {
   const id = import.meta.env.VITE_GOOGLE_CLIENT_ID
@@ -18,11 +24,13 @@ export class AuthCancelledError extends Error {
   }
 }
 
+type GisOAuth2 = NonNullable<Window['google']>['accounts']['oauth2']
+
 let gisLoading: Promise<void> | null = null
 
 /** Loads the GIS script on demand (never at startup: the app must work offline). */
-function loadGis(): Promise<void> {
-  if (window.google?.accounts?.oauth2) return Promise.resolve()
+function loadBrowserGis(): Promise<GisOAuth2> {
+  if (window.google?.accounts?.oauth2) return Promise.resolve(window.google.accounts.oauth2)
   gisLoading ??= new Promise<void>((resolve, reject) => {
     const script = document.createElement('script')
     script.src = GIS_SRC
@@ -35,36 +43,94 @@ function loadGis(): Promise<void> {
     }
     document.head.appendChild(script)
   })
-  return gisLoading
+  return gisLoading.then(() => window.google!.accounts.oauth2)
 }
 
+/** What happened when the Drive API refused a token (see `reportRejected`). */
+export type RejectionOutcome =
+  /** The token that failed is the current one; it is dropped. */
+  | { stale: false; cause: AuthLossReason }
+  /** A newer token was obtained meanwhile: the request can be retried with it. */
+  | { stale: true }
+
 export interface GoogleAuth {
-  /** Opens Google's authorization popup. Must be called from a user gesture. */
+  /**
+   * Opens Google's authorization popup. Must be called from a user gesture.
+   * A call made while another is still open joins it (no second popup).
+   */
   authorize(options?: { loginHint?: string; selectAccount?: boolean }): Promise<void>
-  /** A valid access token, or AuthRequiredError: tokens are never renewed without the user. */
+  /** A valid access token, or AuthRequiredError (with the reason): tokens are never renewed without the user. */
   getAccessToken(): Promise<string>
   hasValidToken(): boolean
+  /**
+   * The Drive API answered 401 (`auth`) or "insufficient scope" (`scope`) for
+   * `token`. Decides why, from the local token state, and drops the token so
+   * it is no longer considered valid.
+   */
+  reportRejected(token: string, kind: 'auth' | 'scope', info: { httpStatus: number; apiReason: string | null }): RejectionOutcome
+  /** Drops the token without contacting Google (the grant was revoked elsewhere). */
+  forget(): void
   /** Forgets the token and revokes the grant at Google. Files in Drive are untouched. */
   signOut(): Promise<void>
 }
 
+export interface GoogleAuthOptions {
+  now?: () => number
+  diagnostics?: Pick<AuthDiagnostics, 'tokenIssued' | 'tokenCleared' | 'authRejected'>
+  loadGis?: () => Promise<GisOAuth2>
+  timeoutMs?: number
+  setTimer?: (fn: () => void, ms: number) => unknown
+  clearTimer?: (handle: unknown) => void
+}
+
 /**
  * GIS token model: short-lived access token kept in memory only. There is no
- * refresh token in a browser-only app; when it expires the user re-authorizes
- * (usually a single click, no consent screen).
+ * refresh token in a browser-only app and no silent renewal: when it expires
+ * (or Google rejects it) the user re-authorizes with a click (usually no
+ * consent screen, since `prompt: ''` only asks the first time).
  */
-export function createGoogleAuth(clientId: string, now: () => number = Date.now): GoogleAuth {
-  let token: { value: string; expiresAt: number } | null = null
+export function createGoogleAuth(clientId: string, options: GoogleAuthOptions = {}): GoogleAuth {
+  const {
+    now = Date.now,
+    diagnostics,
+    loadGis = loadBrowserGis,
+    timeoutMs = AUTHORIZE_TIMEOUT_MS,
+    setTimer = (fn, ms) => setTimeout(fn, ms),
+    clearTimer = (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  } = options
 
-  return {
-    async authorize({ loginHint, selectAccount } = {}) {
-      await loadGis()
-      const oauth2 = window.google!.accounts.oauth2
-      token = await new Promise((resolve, reject) => {
-        const client = oauth2.initTokenClient({
-          client_id: clientId,
-          scope: DRIVE_SCOPE,
-          callback: (response) => {
+  let token: { value: string; obtainedAt: number; expiresInSec: number; expiresAt: number } | null = null
+  /** Why the last token was lost: reported by getAccessToken until a new one is obtained. */
+  let lostReason: AuthLossReason = 'no-token'
+  let pending: Promise<void> | null = null
+
+  const usable = () => token !== null && token.expiresAt - EXPIRY_MARGIN_MS > now()
+
+  function drop(reason: AuthLossReason) {
+    if (token) diagnostics?.tokenCleared()
+    token = null
+    lostReason = reason
+  }
+
+  async function requestToken(loginHint: string | undefined, selectAccount: boolean | undefined) {
+    const oauth2 = await loadGis()
+    const issued = await new Promise<NonNullable<typeof token>>((resolve, reject) => {
+      let settled = false
+      const finish = (fn: () => void) => {
+        if (settled) return // a late answer after the timeout is ignored; the user can retry
+        settled = true
+        clearTimer(timer)
+        fn()
+      }
+      const timer = setTimer(
+        () => finish(() => reject(new AuthCancelledError('A autorização não foi concluída. Tente novamente.'))),
+        timeoutMs,
+      )
+      const client = oauth2.initTokenClient({
+        client_id: clientId,
+        scope: DRIVE_SCOPE,
+        callback: (response) =>
+          finish(() => {
             if (response.error || !response.access_token) {
               reject(new AuthCancelledError(response.error_description ?? response.error ?? undefined))
               return
@@ -73,9 +139,13 @@ export function createGoogleAuth(clientId: string, now: () => number = Date.now)
               reject(new AuthCancelledError('O acesso ao Google Drive não foi autorizado.'))
               return
             }
-            resolve({ value: response.access_token, expiresAt: now() + Number(response.expires_in ?? 3600) * 1000 })
-          },
-          error_callback: (error) =>
+            const obtainedAt = now()
+            const expiresInSec = Number(response.expires_in)
+            const lifetime = Number.isFinite(expiresInSec) && expiresInSec > 0 ? expiresInSec : 3600
+            resolve({ value: response.access_token, obtainedAt, expiresInSec: lifetime, expiresAt: obtainedAt + lifetime * 1000 })
+          }),
+        error_callback: (error) =>
+          finish(() =>
             reject(
               new AuthCancelledError(
                 error.type === 'popup_failed_to_open'
@@ -83,26 +153,61 @@ export function createGoogleAuth(clientId: string, now: () => number = Date.now)
                   : 'A janela de login foi fechada antes de concluir.',
               ),
             ),
-        })
-        client.requestAccessToken({ prompt: selectAccount ? 'select_account' : '', login_hint: loginHint })
+          ),
       })
+      try {
+        client.requestAccessToken({ prompt: selectAccount ? 'select_account' : '', login_hint: loginHint })
+      } catch (error) {
+        finish(() => reject(error))
+      }
+    })
+    token = issued
+    diagnostics?.tokenIssued({ obtainedAt: issued.obtainedAt, expiresInSec: issued.expiresInSec })
+  }
+
+  return {
+    authorize({ loginHint, selectAccount } = {}) {
+      pending ??= requestToken(loginHint, selectAccount).finally(() => {
+        pending = null
+      })
+      return pending
     },
 
     async getAccessToken() {
-      if (!token || token.expiresAt - EXPIRY_MARGIN_MS <= now()) {
-        token = null
-        throw new AuthRequiredError()
-      }
+      if (token && !usable()) drop('expired')
+      if (!token) throw new AuthRequiredError(lostReason)
       return token.value
     },
 
-    hasValidToken: () => token !== null && token.expiresAt - EXPIRY_MARGIN_MS > now(),
+    hasValidToken: usable,
+
+    reportRejected(rejected, kind, info) {
+      let outcome: RejectionOutcome
+      if (token && token.value !== rejected) {
+        outcome = { stale: true }
+      } else if (!token) {
+        // Already dropped (another request reported it first).
+        outcome = { stale: false, cause: kind === 'scope' ? 'scope' : lostReason === 'no-token' ? 'rejected' : lostReason }
+      } else {
+        // Expired by our clock (within the margin counts) vs. refused while still valid.
+        const cause: AuthLossReason = kind === 'scope' ? 'scope' : usable() ? 'rejected' : 'expired'
+        drop(cause)
+        outcome = { stale: false, cause }
+      }
+      if (!outcome.stale) diagnostics?.authRejected({ ...info, cause: outcome.cause })
+      return outcome
+    },
+
+    forget() {
+      drop('no-token')
+    },
 
     async signOut() {
       const current = token
-      token = null
-      if (current && window.google?.accounts?.oauth2) {
-        await new Promise<void>((resolve) => window.google!.accounts.oauth2.revoke(current.value, resolve))
+      drop('no-token')
+      const oauth2 = typeof window !== 'undefined' ? window.google?.accounts?.oauth2 : undefined
+      if (current && oauth2) {
+        await new Promise<void>((resolve) => oauth2.revoke(current.value, resolve))
       }
     },
   }

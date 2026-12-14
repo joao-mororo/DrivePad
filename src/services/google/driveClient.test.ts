@@ -169,3 +169,69 @@ describe('error mapping', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 })
+
+describe('403 and auth classification', () => {
+  const body = (reason: string | null, message = 'x', details: { reason: string }[] = []) => ({
+    error: { message, errors: reason ? [{ reason }] : [], details },
+  })
+
+  it.each([
+    ['scope (Google detail)', 403, body('insufficientPermissions', 'Insufficient Permission', [{ reason: 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' }]), 'scope', false],
+    ['scope (message)', 403, body('insufficientPermissions', 'Request had insufficient authentication scopes.'), 'scope', false],
+    ['file permission', 403, body('insufficientFilePermissions', 'The user does not have sufficient permissions for this file.'), 'permission', false],
+    ['app not authorized to file', 403, body('appNotAuthorizedToFile'), 'permission', false],
+    ['daily project quota', 403, body('dailyLimitExceeded'), 'rate-limit', true],
+    ['project quota', 403, body('quotaExceeded'), 'rate-limit', true],
+    ['rate limit', 403, body('rateLimitExceeded'), 'rate-limit', true],
+    ['storage full', 403, body('storageQuotaExceeded', 'The user has exceeded their Drive storage quota'), 'storage-quota', true],
+    ['server', 500, body('backendError'), 'server', true],
+    ['timeout', 408, body(null), 'server', true],
+  ] as const)('%s → %s', async (_label, status, errorBody, kind, retryable) => {
+    const { client } = setup(json(errorBody, status))
+    await expect(client.findAppFolders()).rejects.toMatchObject({ kind, retryable })
+  })
+})
+
+describe('token rejected by Google', () => {
+  function withHook(outcomes: ({ stale: true } | { stale: false; cause: 'expired' | 'rejected' | 'scope' })[], ...responses: Response[]) {
+    const fetchMock = vi.fn<typeof fetch>()
+    for (const r of responses) fetchMock.mockResolvedValueOnce(r)
+    const tokens = ['tok-1', 'tok-2']
+    const onTokenRejected = vi.fn((..._args: unknown[]) => outcomes.shift()!)
+    const client = createDriveClient({ getAccessToken: async () => tokens.shift() ?? 'tok-x', onTokenRejected, fetch: fetchMock })
+    return { client, fetchMock, onTokenRejected }
+  }
+  const unauthorized = () => json({ error: { message: 'Invalid Credentials', errors: [{ reason: 'authError' }] } }, 401)
+
+  it('a 401 is reported with the token used; the cause comes from the auth layer', async () => {
+    const { client, onTokenRejected } = withHook([{ stale: false, cause: 'expired' }], unauthorized())
+    await expect(client.getUser()).rejects.toMatchObject({ kind: 'auth', authCause: 'expired', reason: 'authError' })
+    expect(onTokenRejected).toHaveBeenCalledWith('tok-1', 'auth', { httpStatus: 401, apiReason: 'authError' })
+  })
+
+  it('a stale token (renewed meanwhile) is retried once with the new one', async () => {
+    const { client, fetchMock } = withHook([{ stale: true }], unauthorized(), json({ user: { permissionId: 'p' } }))
+    expect(await client.getUser()).toEqual({ permissionId: 'p' })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls[1][1]?.headers).toMatchObject({ Authorization: 'Bearer tok-2' })
+  })
+
+  it('never retries more than once', async () => {
+    const { client, fetchMock } = withHook([{ stale: true }, { stale: true }], unauthorized(), unauthorized())
+    await expect(client.getUser()).rejects.toMatchObject({ kind: 'auth' })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('network, permission, quota and server errors never touch the token', async () => {
+    const { client, onTokenRejected } = withHook(
+      [],
+      json({ error: { message: 'no', errors: [{ reason: 'insufficientFilePermissions' }] } }, 403),
+      json({ error: { message: 'full', errors: [{ reason: 'storageQuotaExceeded' }] } }, 403),
+      json({ error: { message: 'down' } }, 503),
+    )
+    await expect(client.getUser()).rejects.toMatchObject({ kind: 'permission' })
+    await expect(client.getUser()).rejects.toMatchObject({ kind: 'storage-quota' })
+    await expect(client.getUser()).rejects.toMatchObject({ kind: 'server' })
+    expect(onTokenRejected).not.toHaveBeenCalled()
+  })
+})

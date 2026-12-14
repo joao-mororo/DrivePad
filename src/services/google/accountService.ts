@@ -3,6 +3,8 @@ import type { DriveAccount } from '@/types/google'
 import type { WithLock } from '@/utils/lock'
 import { AppFolderError, createAppFolderService, type AppFolderResult } from './appFolder'
 import type { DriveApi } from './driveClient'
+import type { AuthDiagnostics, NeedsAuthSource } from './authDiagnostics'
+import { authLossOf, type AuthLossReason } from './driveErrors'
 import { AuthCancelledError, type GoogleAuth } from './googleAuth'
 
 export type AccountState =
@@ -12,11 +14,40 @@ export type AccountState =
   | { status: 'connecting'; account: DriveAccount | null }
   | { status: 'preparing-folder'; account: DriveAccount }
   | { status: 'connected'; account: DriveAccount; folder: AppFolderResult }
-  /** A connected account is known but there is no valid token (app restart, expiry). */
-  | { status: 'needs-auth'; account: DriveAccount }
+  /**
+   * A connected account is known but there is no valid token (app restart,
+   * expiry, rejection). `reason` is informative only (diagnostics); the UI
+   * treats every reason the same way in this version.
+   */
+  | { status: 'needs-auth'; account: DriveAccount; reason?: AuthLossReason }
   | { status: 'error'; account: DriveAccount; message: string; retryable: boolean }
 
 export type ActionResult = { ok: true } | { ok: false; message: string }
+
+/** Cross-tab notice that this browser disconnected an account (never carries tokens). */
+export interface AccountChannelMessage {
+  type: 'disconnected'
+  accountId: string
+}
+
+export interface AccountChannel {
+  post(message: AccountChannelMessage): void
+  subscribe(listener: (message: AccountChannelMessage) => void): void
+}
+
+/** BroadcastChannel between the tabs of this origin; null where unsupported. */
+export function createBroadcastAccountChannel(name = 'drivepad:account'): AccountChannel | null {
+  if (typeof BroadcastChannel === 'undefined') return null
+  const channel = new BroadcastChannel(name)
+  return {
+    post: (message) => channel.postMessage(message),
+    subscribe(listener) {
+      channel.addEventListener('message', (event: MessageEvent<AccountChannelMessage>) => {
+        if (event.data?.type === 'disconnected' && typeof event.data.accountId === 'string') listener(event.data)
+      })
+    },
+  }
+}
 
 interface Deps {
   /** null when no client ID is configured. */
@@ -24,13 +55,15 @@ interface Deps {
   drive: DriveApi
   accounts: AccountsRepository
   withLock?: WithLock
+  diagnostics?: Pick<AuthDiagnostics, 'recordNeedsAuth'>
+  channel?: AccountChannel | null
 }
 
 /**
  * Connection lifecycle of the Google account. Framework-agnostic: React reads
  * it through `subscribe`/`getState`. Nothing here blocks local editing.
  */
-export function createAccountService({ auth, drive, accounts, withLock }: Deps) {
+export function createAccountService({ auth, drive, accounts, withLock, diagnostics, channel }: Deps) {
   const folders = createAppFolderService({ drive, accounts, withLock })
   let state: AccountState = auth ? { status: 'disconnected' } : { status: 'unconfigured' }
   const listeners = new Set<() => void>()
@@ -39,6 +72,21 @@ export function createAccountService({ auth, drive, accounts, withLock }: Deps) 
     state = next
     listeners.forEach((l) => l())
   }
+
+  function needsAuth(account: DriveAccount, reason: AuthLossReason, source: NeedsAuthSource) {
+    diagnostics?.recordNeedsAuth(source, reason)
+    setState({ status: 'needs-auth', account, reason })
+  }
+
+  /** The connect/reauthorize flow in progress: a second click joins it. */
+  let connecting: Promise<ActionResult> | null = null
+
+  // Another tab disconnected this account (and revoked the grant): follow it here.
+  channel?.subscribe(({ accountId }) => {
+    if (state.status === 'connecting' || !('account' in state) || state.account.accountId !== accountId) return
+    auth?.forget()
+    setState({ status: 'disconnected' })
+  })
 
   /** After authorization: identify the account, then make sure its folder exists. */
   async function attach(): Promise<ActionResult> {
@@ -57,13 +105,21 @@ export function createAccountService({ auth, drive, accounts, withLock }: Deps) 
     } catch (error) {
       const folderError = error instanceof AppFolderError ? error : new AppFolderError('unknown', { cause: error })
       console.error('DrivePad folder setup failed', error)
-      if (folderError.kind === 'auth') setState({ status: 'needs-auth', account })
+      const lost = authLossOf(folderError)
+      if (lost) needsAuth(account, lost, 'folder-setup')
       else setState({ status: 'error', account, message: folderError.message, retryable: folderError.retryable })
       return { ok: false, message: folderError.message }
     }
   }
 
-  async function authorizeAndAttach(options: { loginHint?: string; selectAccount?: boolean }): Promise<ActionResult> {
+  function authorizeAndAttach(options: { loginHint?: string; selectAccount?: boolean }): Promise<ActionResult> {
+    connecting ??= doAuthorizeAndAttach(options).finally(() => {
+      connecting = null
+    })
+    return connecting
+  }
+
+  async function doAuthorizeAndAttach(options: { loginHint?: string; selectAccount?: boolean }): Promise<ActionResult> {
     if (!auth) return { ok: false, message: 'A integração com o Google não está configurada.' }
     const previous = state
     setState({ status: 'connecting', account: 'account' in previous ? previous.account : null })
@@ -86,11 +142,15 @@ export function createAccountService({ auth, drive, accounts, withLock }: Deps) 
       return () => listeners.delete(listener)
     },
 
-    /** Restores the remembered account without opening any popup (offline-safe). */
+    /**
+     * Restores the remembered account without opening any popup (offline-safe).
+     * Only applies if nothing happened meanwhile: a slow IndexedDB must never
+     * overwrite a connection the user made while this was reading.
+     */
     async init(): Promise<void> {
       if (!auth) return
       const account = await accounts.getConnected()
-      if (account) setState({ status: 'needs-auth', account })
+      if (account && state.status === 'disconnected') needsAuth(account, 'no-token', 'startup')
     },
 
     /** Connect a Google account (user gesture). */
@@ -107,9 +167,9 @@ export function createAccountService({ auth, drive, accounts, withLock }: Deps) 
      * keep the account, ask the user to authorize again. Ignored if the user
      * already moved on (another account, disconnected, reconnecting).
      */
-    markNeedsAuth(accountId: string): void {
+    markNeedsAuth(accountId: string, reason: AuthLossReason = 'no-token'): void {
       if ((state.status === 'connected' || state.status === 'error') && state.account.accountId === accountId) {
-        setState({ status: 'needs-auth', account: state.account })
+        needsAuth(state.account, reason, 'sync')
       }
     },
 
@@ -126,7 +186,11 @@ export function createAccountService({ auth, drive, accounts, withLock }: Deps) 
     async disconnect(): Promise<void> {
       const account = 'account' in state ? state.account : await accounts.getConnected()
       await auth?.signOut()
-      if (account) await accounts.disconnect(account.accountId)
+      if (account) {
+        await accounts.disconnect(account.accountId)
+        // The grant is revoked for every tab: tell them, so they stop instead of failing with 401.
+        channel?.post({ type: 'disconnected', accountId: account.accountId })
+      }
       setState(auth ? { status: 'disconnected' } : { status: 'unconfigured' })
     },
   }

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { NOTE_ID_KEY } from '@/services/google/driveClient'
-import { DriveApiError } from '@/services/google/driveErrors'
+import { AuthRequiredError, DriveApiError } from '@/services/google/driveErrors'
 import { FakeDrive } from '@/test/fakeDrive'
 import { createDevice, type Device } from '@/test/syncHarness'
 import type { DriveUser } from '@/types/google'
@@ -232,5 +232,104 @@ describe('DrivePad folder problems', () => {
     expect(await phone.note(note.id)).toMatchObject({ content: 'v1', syncStatus: 'synced' })
     expect(await phone.sync()).toMatchObject({ status: 'ok', downloaded: 1 })
     expect((await phone.note(note.id))?.content).toBe('v2')
+  })
+})
+
+describe('authorization loss never loses, duplicates or penalizes queued work', () => {
+  const creates = (noteId: string) => drive.calls.filter((c) => c.method === 'createNoteFile' && c.args[1] === noteId)
+
+  it('an auth loss gives the attempt back: retryCount and schedule untouched', async () => {
+    const laptop = await device(alice)
+    const note = await laptop.notes.create({ content: 'x', accountId: 'alice' })
+    drive.failNext('createNoteFile', new AuthRequiredError('expired'))
+    expect(await laptop.sync()).toMatchObject({ status: 'needs-auth', authReason: 'expired', failed: 0, retryAt: null })
+    const [item] = await laptop.queue()
+    expect(item).toMatchObject({ noteId: note.id, status: 'pending', retryCount: 0, lastError: 'Autorização necessária' })
+  })
+
+  it('an item that already failed keeps its own retry count across an auth loss', async () => {
+    const laptop = await device(alice)
+    await laptop.notes.create({ content: 'x', accountId: 'alice' })
+    drive.failNext('createNoteFile', new DriveApiError('server', 503, 'backendError'))
+    expect(await laptop.sync()).toMatchObject({ status: 'error', failed: 1 })
+    expect((await laptop.queue())[0]).toMatchObject({ status: 'failed', retryCount: 1 })
+
+    await laptop.expireBackoff()
+    drive.failNext('createNoteFile', new DriveApiError('auth', 401, 'Invalid Credentials', 'authError', 'rejected'))
+    expect(await laptop.sync()).toMatchObject({ status: 'needs-auth', authReason: 'rejected' })
+    expect((await laptop.queue())[0]).toMatchObject({ status: 'pending', retryCount: 1 })
+  })
+
+  it('token expiring in the middle of the queue: after renewal every note is sent exactly once', async () => {
+    const laptop = await device(alice)
+    const notes = []
+    for (let i = 0; i < 4; i++) notes.push(await laptop.notes.create({ title: `N${i}`, content: `c${i}`, accountId: 'alice' }))
+    let sent = 0
+    drive.onCall = (method) => {
+      if (method === 'createNoteFile' && ++sent === 2) laptop.auth.expire() // the 2nd upload goes through, then the token is gone
+    }
+    expect(await laptop.sync()).toMatchObject({ status: 'needs-auth' })
+    drive.onCall = null
+    const waiting = await laptop.queue()
+    expect(waiting).toHaveLength(2)
+    expect(waiting.every((i) => i.status === 'pending' && i.retryCount === 0)).toBe(true)
+
+    laptop.auth.restore(alice)
+    expect(await laptop.sync()).toMatchObject({ status: 'ok', uploaded: 2 })
+    expect(await laptop.queue()).toEqual([])
+    for (const note of notes) {
+      expect(creates(note.id)).toHaveLength(1)
+      expect(drive.noteFile(note.id)?.content).toBe(note.content)
+    }
+    expect([...drive.files.values()].filter((f) => f.appProperties?.[NOTE_ID_KEY] && !f.trashed)).toHaveLength(4)
+  })
+
+  it('a network failure is offline (retried later), never an authorization request', async () => {
+    const laptop = await device(alice)
+    await laptop.notes.create({ content: 'x', accountId: 'alice' })
+    drive.failNext('createNoteFile', new DriveApiError('network', 0, 'Failed to fetch'))
+    const result = await laptop.sync()
+    expect(result).toMatchObject({ status: 'offline', failed: 1 })
+    expect(result.authReason).toBeUndefined()
+    expect((await laptop.queue())[0]).toMatchObject({ status: 'failed' })
+  })
+
+  it('a 403 permission error fails that operation only, without asking for authorization', async () => {
+    const laptop = await device(alice)
+    const a = await laptop.notes.create({ title: 'A', content: 'a', accountId: 'alice' })
+    const b = await laptop.notes.create({ title: 'B', content: 'b', accountId: 'alice' })
+    drive.failNext('createNoteFile', new DriveApiError('permission', 403, 'no', 'insufficientFilePermissions'))
+    const result = await laptop.sync()
+    expect(result).toMatchObject({ status: 'error', failed: 1, uploaded: 1 })
+    expect(result.status).not.toBe('needs-auth')
+    const sentOne = [a, b].filter((n) => drive.noteFile(n.id))
+    expect(sentOne).toHaveLength(1)
+    expect(await laptop.queue()).toHaveLength(1)
+  })
+
+  it('Drive storage full stops the run for later, keeps every operation, no authorization request', async () => {
+    const laptop = await device(alice)
+    await laptop.notes.create({ title: 'A', content: 'a', accountId: 'alice' })
+    await laptop.notes.create({ title: 'B', content: 'b', accountId: 'alice' })
+    drive.failNext('createNoteFile', new DriveApiError('storage-quota', 403, 'full', 'storageQuotaExceeded'))
+    const result = await laptop.sync()
+    expect(result).toMatchObject({ status: 'error', message: 'O armazenamento do Google Drive está cheio.' })
+    expect(result.retryAt).not.toBeNull()
+    expect(await laptop.queue()).toHaveLength(2)
+  })
+
+  it('insufficient scope stops with needs-auth (scope) and keeps the operation pending', async () => {
+    const laptop = await device(alice)
+    const note = await laptop.notes.create({ content: 'x', accountId: 'alice' })
+    drive.failNext('createNoteFile', new DriveApiError('scope', 403, 'insufficient scopes', 'insufficientPermissions'))
+    expect(await laptop.sync()).toMatchObject({ status: 'needs-auth', authReason: 'scope', failed: 0 })
+    expect((await laptop.queue())[0]).toMatchObject({ noteId: note.id, status: 'pending', retryCount: 0 })
+  })
+
+  it('a quota/rate limit never asks for authorization', async () => {
+    const laptop = await device(alice)
+    await laptop.notes.create({ content: 'x', accountId: 'alice' })
+    drive.failNext('listFolderFiles', new DriveApiError('rate-limit', 403, 'limit', 'dailyLimitExceeded'))
+    expect(await laptop.sync()).toMatchObject({ status: 'error', message: 'O Google Drive está indisponível no momento.' })
   })
 })

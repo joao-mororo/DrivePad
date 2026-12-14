@@ -1,4 +1,5 @@
 import type { AccountState } from '@/services/google/accountService'
+import type { AuthLossReason } from '@/services/google/driveErrors'
 import type { SyncEngine, SyncRunResult } from './syncEngine'
 
 /** What the scheduler needs from the account service. */
@@ -6,7 +7,7 @@ export interface SyncAccountSource {
   getState(): AccountState
   subscribe(listener: () => void): () => void
   /** The token was rejected during a sync: ask the user to authorize again. */
-  markNeedsAuth(accountId: string): void
+  markNeedsAuth(accountId: string, reason?: AuthLossReason): void
 }
 
 export interface SyncSchedulerState {
@@ -77,7 +78,7 @@ export function createSyncScheduler({
   function handle(accountId: string, result: SyncRunResult) {
     if (result.status === 'cancelled') return
     setState({ lastResult: result, ...(result.status === 'ok' ? { lastSuccessAt: now() } : {}) })
-    if (result.status === 'needs-auth') account.markNeedsAuth(accountId)
+    if (result.status === 'needs-auth') account.markNeedsAuth(accountId, result.authReason)
     if (result.retryAt !== null) {
       clearTimeout(retryTimer)
       retryTimer = setTimeout(() => void syncNow(), Math.max(0, result.retryAt - now()))

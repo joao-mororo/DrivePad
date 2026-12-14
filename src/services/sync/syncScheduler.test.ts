@@ -182,6 +182,35 @@ describe('sync scheduler', () => {
     scheduler.stop()
   })
 
+  it('passes the reason of the loss to the account service', async () => {
+    const account = fakeAccount(connected('alice'))
+    const mark = vi.spyOn(account, 'markNeedsAuth')
+    nextResults = [{ ...ok, status: 'needs-auth', authReason: 'rejected', message: 'x' }]
+    const scheduler = createSyncScheduler({ engine, account })
+    scheduler.start()
+    await flush()
+    expect(mark).toHaveBeenCalledWith('alice', 'rejected')
+    scheduler.stop()
+  })
+
+  it('offline, server or quota results never ask for authorization; the next run retries', async () => {
+    const account = fakeAccount(connected('alice'))
+    const mark = vi.spyOn(account, 'markNeedsAuth')
+    nextResults = [
+      { ...ok, status: 'offline', failed: 1, retryAt: 10_000, message: 'Sem conexão com o Google Drive.' },
+      { ...ok, status: 'error', failed: 1, retryAt: 20_000, message: 'O Google Drive está indisponível no momento.' },
+    ]
+    const scheduler = createSyncScheduler({ engine, account, now: () => 0 })
+    scheduler.start()
+    await flush()
+    await vi.advanceTimersByTimeAsync(10_000)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(runs.length).toBeGreaterThanOrEqual(3)
+    expect(mark).not.toHaveBeenCalled()
+    expect(account.getState().status).toBe('connected')
+    scheduler.stop()
+  })
+
   it('a disconnect or account switch cancels the running sync of the old account', async () => {
     const account = fakeAccount(connected('alice'))
     let release!: () => void
