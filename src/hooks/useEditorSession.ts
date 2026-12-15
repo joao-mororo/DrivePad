@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { toast } from 'sonner'
 import type { EditorHandle, SaveState } from '@/app/providers/WorkspaceProvider'
+import type { EditorSurface } from '@/editor/surface'
 import { notesRepository } from '@/services/storage/notesRepository'
 import type { Note } from '@/types/note'
 import { debounce } from '@/utils/debounce'
+import { detectEol, toEditorText, toStoredText, type Eol } from '@/utils/eol'
 
 export const SAVE_DELAY_MS = 400
 const RETRY_DELAY_MS = 3000
@@ -12,6 +14,8 @@ interface ViewState {
   start: number
   end: number
   scrollTop: number
+  /** Scroll positions only make sense in the mode they were taken in. */
+  kind: EditorSurface['kind']
 }
 
 /** Caret and scroll position per note, kept for the session. */
@@ -20,30 +24,38 @@ const viewStates = new Map<string, ViewState>()
 interface Options {
   /** `undefined` while loading: the editor keeps what it has. */
   note: Note | null | undefined
-  textareaRef: RefObject<HTMLTextAreaElement | null>
-  /** Persists a new note holding the text typed into the empty editor. */
-  createFromDraft(content: string): Promise<Note>
+  /** The editor of the current mode; null while it is being loaded. Changing it mid-edit loses nothing. */
+  surface: EditorSurface | null
+  /** Persists a new note holding the text typed into the empty editor (or rescued from the deleted note `fromId`). */
+  createFromDraft(content: string, fromId?: string): Promise<Note>
   /** Makes a note the active one. */
   activate(id: string): void
   onSaveStateChange(state: SaveState): void
 }
 
 /**
- * Binds an uncontrolled textarea to a note.
+ * Binds an uncontrolled editor (either mode) to a note.
  *
- * The textarea is never re-rendered from React state while typing, so native
- * undo/redo and the caret are untouched. Content is saved locally after a short
+ * The editor is never re-rendered from React state while typing, so its
+ * undo/redo and caret are untouched. Content is saved locally after a short
  * debounce, and immediately when the page is hidden, the note changes, the
  * editor loses focus or the user presses Ctrl+S. Saves run strictly in order.
  */
 export function useEditorSession({
   note,
-  textareaRef,
+  surface,
   createFromDraft,
   activate,
   onSaveStateChange,
-}: Options): { handle: EditorHandle; onInput: () => void } {
+}: Options): { handle: EditorHandle } {
   const boundId = useRef<string | null>(null)
+  const surfaceRef = useRef<EditorSurface | null>(null)
+  /** Line breaks of the open note, restored when saving. */
+  const eol = useRef<Eol>('\n')
+  /** What the previous editor had when the mode changed: handed over to the next one. */
+  const handover = useRef<{ text: string; view: ViewState } | null>(null)
+  /** Caret and scroll of the replaced editor, until the next note is loaded. */
+  const outgoing = useRef<ViewState | null>(null)
   const knownVersion = useRef(0)
   const inFlight = useRef(0)
   const chain = useRef<Promise<void>>(Promise.resolve())
@@ -85,7 +97,7 @@ export function useEditorSession({
         if (version === null) {
           // The note was deleted elsewhere (another tab) while being edited here:
           // keep the text as a new note instead of dropping it.
-          const rescued = await createRef.current(content)
+          const rescued = await createRef.current(content, id)
           rescuedAs.current.set(id, rescued.id)
           if (boundId.current === id) boundId.current = rescued.id
           version = rescued.localVersion
@@ -158,22 +170,22 @@ export function useEditorSession({
   )
 
   const onInput = useCallback(() => {
-    const textarea = textareaRef.current
-    if (!textarea) return
+    const surface = surfaceRef.current
+    if (!surface) return
     const id = boundId.current
     setState('dirty')
     if (id) {
-      saver(id, textarea.value)
+      saver(id, toStoredText(surface.getText(), eol.current))
       return
     }
     // Empty editor: the first keystroke creates the note.
     if (creating.current) return
-    creating.current = createRef.current(textarea.value)
+    creating.current = createRef.current(surface.getText())
       .then((created) => {
         boundId.current = created.id
         knownVersion.current = created.localVersion
         baseContent.current.set(created.id, created.content)
-        const current = textareaRef.current?.value ?? ''
+        const current = surfaceRef.current?.getText() ?? handover.current?.text ?? created.content
         if (current !== created.content) saver(created.id, current)
         else setState('saved')
         activateRef.current(created.id)
@@ -186,40 +198,52 @@ export function useEditorSession({
       .finally(() => {
         creating.current = null
       })
-  }, [textareaRef, saver, setState])
+  }, [saver, setState])
 
-  // Load a different note into the textarea.
+  // The editing mode changed (or the editor was mounted): the new editor takes over the text as it
+  // is on screen, not as last saved, so typing that is still pending goes along.
   useLayoutEffect(() => {
-    const textarea = textareaRef.current
-    if (!textarea || note === undefined) return
+    if (!surface) return
+    surfaceRef.current = surface
+    const previous = handover.current
+    handover.current = null
+    outgoing.current = previous?.view ?? null
+    if (previous) surface.load(previous.text, { ...previous.view, scrollTop: previous.view.kind === surface.kind ? previous.view.scrollTop : null })
+    const unsubscribe = surface.onTextChange(onInput)
+    return () => {
+      unsubscribe()
+      handover.current = { text: surface.getText(), view: { ...surface.getSelection(), scrollTop: surface.getScrollTop(), kind: surface.kind } }
+      surfaceRef.current = null
+    }
+  }, [surface, onInput])
+
+  // Load a different note into the editor.
+  useLayoutEffect(() => {
+    if (!surface || note === undefined) return
     const nextId = note?.id ?? null
+    const left = outgoing.current
+    outgoing.current = null
     if (boundId.current === nextId) return
 
     const previousId = boundId.current
     if (previousId) {
-      viewStates.set(previousId, {
-        start: textarea.selectionStart,
-        end: textarea.selectionEnd,
-        scrollTop: textarea.scrollTop,
-      })
+      // With another mode for the new note, the previous editor's position was taken when it was replaced.
+      viewStates.set(previousId, left ?? { ...surface.getSelection(), scrollTop: surface.getScrollTop(), kind: surface.kind })
       void saver.flush()
     }
 
     boundId.current = nextId
-    textarea.value = note?.content ?? ''
+    eol.current = detectEol(note?.content ?? '')
     if (note) baseContent.current.set(note.id, note.content)
     knownVersion.current = note?.localVersion ?? 0
     const view = nextId ? viewStates.get(nextId) : undefined
-    const length = textarea.value.length
-    textarea.setSelectionRange(Math.min(view?.start ?? 0, length), Math.min(view?.end ?? 0, length))
-    textarea.scrollTop = view?.scrollTop ?? 0
+    surface.load(toEditorText(note?.content ?? ''), view && { ...view, scrollTop: view.kind === surface.kind ? view.scrollTop : null })
     if (!saver.pending() && inFlight.current === 0) setState('saved')
-  }, [note, textareaRef, saver, setState])
+  }, [note, surface, saver, setState])
 
-  // Apply changes made elsewhere (another tab, later: sync) when we have none pending.
+  // Apply changes made elsewhere (another tab, sync) when we have none pending.
   useEffect(() => {
-    const textarea = textareaRef.current
-    if (!note || !textarea || boundId.current !== note.id) return
+    if (!note || !surface || boundId.current !== note.id) return
     if (note.localVersion <= knownVersion.current) return
     if (saver.pending() || inFlight.current > 0) {
       // Unsaved typing wins on screen; the save will keep the other text as a copy.
@@ -227,15 +251,11 @@ export function useEditorSession({
       return
     }
     baseContent.current.set(note.id, note.content)
-    if (textarea.value !== note.content) {
-      const { selectionStart, selectionEnd, scrollTop } = textarea
-      textarea.value = note.content
-      const length = note.content.length
-      textarea.setSelectionRange(Math.min(selectionStart, length), Math.min(selectionEnd, length))
-      textarea.scrollTop = scrollTop
-    }
+    eol.current = detectEol(note.content)
+    const text = toEditorText(note.content)
+    if (surface.getText() !== text) surface.replaceText(text)
     knownVersion.current = note.localVersion
-  }, [note, textareaRef, saver])
+  }, [note, surface, saver])
 
   // Never lose typing to a closed tab, a hidden app or a blur.
   useEffect(() => {
@@ -262,14 +282,14 @@ export function useEditorSession({
 
   const handle = useMemo<EditorHandle>(
     () => ({
-      get textarea() {
-        return textareaRef.current
+      get surface() {
+        return surfaceRef.current
       },
       flush,
       hasUnsavedChanges,
     }),
-    [textareaRef, flush, hasUnsavedChanges],
+    [flush, hasUnsavedChanges],
   )
 
-  return { handle, onInput }
+  return { handle }
 }

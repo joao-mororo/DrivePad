@@ -105,6 +105,19 @@ describe('note files', () => {
     expect(body).toContain('pão\nleite ✓')
   })
 
+  it('sends Markdown as text/markdown, with the source exactly as it is, when creating and when updating', async () => {
+    const content = '# Título\r\n\r\n- [ ] <b>pão</b> \\*\r\n'
+    const create = setup(json({ id: 'newFile1234567' }))
+    await create.client.createNoteFile('folderABC123xyz', { noteId, name: 'Compras.md', mimeType: 'text/markdown', content })
+    const update = setup(json({ id: 'file1234567890' }))
+    await update.client.updateNoteFile('file1234567890', { mimeType: 'text/markdown', content })
+    for (const { fetchMock } of [create, update]) {
+      const body = await (fetchMock.mock.calls[0][1]!.body as Blob).text()
+      expect(body).toContain('"mimeType":"text/markdown"')
+      expect(body).toContain(`Content-Type: text/markdown; charset=UTF-8\r\n\r\n${content}\r\n--`)
+    }
+  })
+
   it('updates metadata only through the metadata endpoint', async () => {
     const { client, fetchMock } = setup(json({ id: 'file1234567890' }))
     await client.updateNoteFile('file1234567890', { name: 'Novo.txt', trashed: false })

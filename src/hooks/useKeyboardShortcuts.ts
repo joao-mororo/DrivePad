@@ -2,14 +2,14 @@ import { useEffect, useEffectEvent } from 'react'
 import { useWorkspace } from '@/app/providers/WorkspaceProvider'
 import { setFontSize } from '@/features/settings/settingsActions'
 import { useSettings } from '@/features/settings/useSettings'
-import { insertText } from '@/lib/editorCommands'
 import { DEFAULT_SETTINGS } from '@/types/settings'
 import { isMac } from '@/utils/platform'
 import { notepadTimestamp } from '@/utils/text'
 
 /**
  * Global Notepad-style shortcuts. Ctrl on Windows/Linux, ⌘ on macOS.
- * Undo/redo (Ctrl+Z / Ctrl+Y / ⌘⇧Z) are left to the native textarea.
+ * Undo/redo (Ctrl+Z / Ctrl+Y / ⌘⇧Z) are left to the editor, which also handles its
+ * own keys first (formatting shortcuts in visual mode).
  * Ctrl+N cannot be intercepted by pages in Chrome tabs, hence Alt+N
  * (docs/ARCHITECTURE.md, R4).
  */
@@ -58,7 +58,7 @@ export function useKeyboardShortcuts() {
       return run(() => ws.setDialog({ type: 'rename', noteId: id }))
     }
     if (e.key === 'F5') {
-      return run(() => insertText(ws.editorRef.current?.textarea ?? null, notepadTimestamp(new Date())))
+      return run(() => ws.editorRef.current?.surface?.insertText(notepadTimestamp(new Date())))
     }
   })
 

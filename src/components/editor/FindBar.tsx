@@ -1,13 +1,13 @@
-import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, CaseSensitive, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { revealRange } from '@/lib/editorCommands'
+import type { EditorSurface } from '@/editor/surface'
 import { cn } from '@/lib/utils'
 import { findOccurrence } from '@/utils/text'
 
 interface FindBarProps {
-  textareaRef: RefObject<HTMLTextAreaElement | null>
+  surface: EditorSurface | null
   onClose(): void
 }
 
@@ -20,14 +20,13 @@ function countMatches(text: string, query: string, matchCase: boolean): number {
   return count
 }
 
-export function FindBar({ textareaRef, onClose }: FindBarProps) {
+export function FindBar({ surface, onClose }: FindBarProps) {
   const inputRef = useRef<HTMLInputElement>(null)
   // Seed with the current single-line selection, like Notepad. The initializer runs once, at mount.
-  // oxlint-disable-next-line react/refs
   const [query, setQuery] = useState(() => {
-    const textarea = textareaRef.current
-    if (!textarea) return ''
-    const selected = textarea.value.slice(textarea.selectionStart, textarea.selectionEnd)
+    if (!surface) return ''
+    const { start, end } = surface.getSelection()
+    const selected = surface.getText().slice(start, end)
     return selected.includes('\n') ? '' : selected
   })
   const [matchCase, setMatchCase] = useState(false)
@@ -36,13 +35,11 @@ export function FindBar({ textareaRef, onClose }: FindBarProps) {
 
   // Recount when the query changes or the text is edited.
   useEffect(() => {
-    const textarea = textareaRef.current
-    if (!textarea) return
-    const recount = () => setTotal(countMatches(textarea.value, query, matchCase))
+    if (!surface) return
+    const recount = () => setTotal(countMatches(surface.getText(), query, matchCase))
     recount()
-    textarea.addEventListener('input', recount)
-    return () => textarea.removeEventListener('input', recount)
-  }, [textareaRef, query, matchCase])
+    return surface.onTextChange(recount)
+  }, [surface, query, matchCase])
 
   useEffect(() => {
     inputRef.current?.focus()
@@ -50,17 +47,16 @@ export function FindBar({ textareaRef, onClose }: FindBarProps) {
   }, [])
 
   const find = (direction: 'next' | 'previous') => {
-    const textarea = textareaRef.current
-    if (!textarea || !query) return
-    const from = direction === 'next' ? textarea.selectionEnd : textarea.selectionStart
-    const index = findOccurrence(textarea.value, query, from, direction, matchCase)
+    if (!surface || !query) return
+    const { start, end } = surface.getSelection()
+    const index = findOccurrence(surface.getText(), query, direction === 'next' ? end : start, direction, matchCase)
     setNotFound(index === -1)
-    if (index !== -1) revealRange(textarea, index, index + query.length)
+    if (index !== -1) surface.revealRange(index, index + query.length)
   }
 
   const close = () => {
     onClose()
-    textareaRef.current?.focus()
+    surface?.focus()
   }
 
   return (

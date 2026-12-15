@@ -6,14 +6,14 @@ Este documento registra a análise dos requisitos, os riscos identificados, as e
 
 | # | Problema | Decisão |
 |---|----------|---------|
-| R1 | O escopo `drive.file` só enxerga arquivos **criados pelo próprio app** (mesmo Client ID). Um `.txt` criado à mão na pasta do Drive não aparece. | Aceito: é o escopo mínimo e funciona entre dispositivos, porque todos usam o mesmo Client ID. Fica documentado para o usuário. Importar arquivos externos, se um dia for necessário, deve usar o Google Picker, que concede acesso arquivo a arquivo, sem ampliar o escopo. |
+| R1 | O escopo `drive.file` só enxerga arquivos **criados pelo próprio app** (mesmo Client ID). Um arquivo criado à mão na pasta do Drive não aparece. | Aceito: é o escopo mínimo e funciona entre dispositivos, porque todos usam o mesmo Client ID. Fica documentado para o usuário. Importar arquivos externos, se um dia for necessário, deve usar o Google Picker, que concede acesso arquivo a arquivo, sem ampliar o escopo. |
 | R2 | O Google Identity Services, no modelo de token para SPA, **não fornece refresh token** nem renovação silenciosa. O access token dura o que o Google informar em `expires_in` (cerca de 1 h), e um novo só pode ser pedido com `requestAccessToken()` a partir de um gesto do usuário. | O token fica só em memória. Persistimos apenas o e-mail (como `login_hint`) e o fato de a conta estar conectada. **Não há renovação automática.** Quando o token expira, é rejeitado ou a página é recarregada, a sincronização para, a fila fica intacta e o indicador mostra "Sincronização pausada" (perda durante o uso) ou "Reautorização necessária" (app recém-aberto). Cerca de 5 min antes da pausa, um aviso oferece a renovação. O clique em "Renovar" usa `prompt: ''` + `login_hint`, então quem já consentiu não vê a tela de consentimento de novo. A edição local continua normalmente. Detalhes na seção 7.1. |
 | R3 | A Drive API v3 **não tem escrita condicional** (não há `If-Match`/ETag). Entre o "verificar `md5Checksum`" e o "enviar", outro dispositivo pode escrever. | A janela é pequena: a verificação é feita imediatamente antes do upload. Se ela ocorrer, o Drive guarda as revisões anteriores do arquivo (via `revisions` API), então nada é perdido de forma irrecuperável. A limitação fica documentada. |
 | R4 | O Chrome **não deixa a página interceptar Ctrl+N** em aba comum (a tecla abre uma nova janela). | Ctrl+N funciona no PWA instalado. Na aba do navegador há a alternativa **Alt+N** e o menu Arquivo. |
 | R5 | O IndexedDB pode ser apagado pelo navegador quando falta espaço, ou pelo Safari após 7 dias sem uso, se o app não estiver instalado. | Chamamos `navigator.storage.persist()` na inicialização e mostramos o resultado nas configurações. A sincronização com o Drive é a garantia definitiva. |
 | R6 | Fechar a aba durante o debounce de salvamento. | Debounce curto (400 ms), mais *flush* imediato em `visibilitychange` (hidden), `pagehide`, troca de nota, perda de foco e Ctrl+S. Se ainda houver alteração não gravada, o `beforeunload` pede confirmação. |
 | R7 | Várias abas abertas ao mesmo tempo. | O Dexie (`liveQuery` com BroadcastChannel) propaga as mudanças entre abas. Na Fase 2, a sincronização roda sob `navigator.locks` (um único executor por origem). Limitação: editar **a mesma** nota em duas abas ao mesmo tempo faz valer a última gravação local. |
-| R8 | Undo/redo e posição do cursor em textarea controlado pelo React. | O editor é um único textarea **não controlado**; `useEditorSession` troca o texto manualmente ao mudar de nota e só aplica mudanças externas quando não há digitação pendente. Assim o histórico nativo de desfazer e o cursor ficam intactos. Inserções programáticas usam `execCommand('insertText')`, que preserva a pilha de undo. |
+| R8 | Undo/redo e posição do cursor em textarea controlado pelo React. | O editor (textarea ou CodeMirror, ver seção 9) é **não controlado**; `useEditorSession` troca o texto manualmente ao mudar de nota e só aplica mudanças externas quando não há digitação pendente. Assim o histórico nativo de desfazer e o cursor ficam intactos. No textarea, inserções programáticas usam `execCommand('insertText')`, que preserva a pilha de undo. |
 | R9 | Background Sync não é confiável em todos os navegadores. | Não dependemos dele. A sincronização dispara ao abrir o app, ao recuperar a conexão (`online`), ao voltar para o primeiro plano (`visibilitychange`), quando há itens pendentes (debounce) e por um temporizador enquanto a página está visível. |
 
 ## 2. Estruturas de dados (Dexie / IndexedDB)
@@ -23,7 +23,8 @@ type SyncStatus = 'pending' | 'syncing' | 'synced' | 'error' | 'conflict'
 
 interface Note {
   id: string              // UUID v4 (crypto.randomUUID)
-  title: string           // sem extensão; o arquivo no Drive é `${title}.txt`
+  title: string           // sem extensão; o nome do arquivo vem de toFileName() (seção 9.1)
+  format?: 'text' | 'markdown' // ausente = texto simples (notas anteriores ao Markdown)
   content: string
   createdAt: number       // epoch ms
   updatedAt: number
@@ -67,7 +68,7 @@ interface Settings {
 
 ### 3.1 Edição (Fase 1)
 ```
-textarea (input) ─► debounce 400ms ─► notesRepository.updateContent()
+editor (input) ─► debounce 400ms ─► notesRepository.updateContent()
                                           └─ transação: note.content, localVersion+1,
                                              syncStatus='pending' + enqueue('upsert')
 liveQuery ─► lista lateral / indicador atualizam sozinhos
@@ -206,7 +207,7 @@ A Drive API v3 **não expõe ETag de arquivo** nem escrita condicional, e `modif
 
 Cada execução é para uma conta e roda sob o lock `drivepad:sync`, um único executor entre abas:
 
-0. **Recuperação:** itens da fila presos em `processing` (aba fechada no meio) voltam a `pending`.
+0. **Recuperação:** itens da fila presos em `processing` (aba fechada no meio) voltam a `pending`. Notas `.md` registradas como texto por uma versão antiga são reconhecidas (seção 9.7).
 1. **Pasta:** `appFolder.ensure()`.
    - Se a pasta foi removida (`lostFolderId`), as notas da conta são **reenviadas** para a nova pasta. Não interpretamos isso como "apagar todas as notas".
    - Pastas duplicadas com arquivos têm os arquivos movidos para a canônica.
@@ -274,3 +275,79 @@ O agendador decide *quando* rodar o motor e não depende da interface:
 - O token do Google fica só em memória (sem refresh token em SPA) e não é renovado automaticamente. Depois de recarregar a página, de um descarte da aba pelo navegador ou de o sistema encerrar o PWA, e também ao fim da validade do token (cerca de 1 h), a sincronização espera um clique para renovar. A edição local não é afetada.
 - Arquivos movidos para fora da pasta DrivePad são tratados como removidos (conflito se houver alteração local; caso contrário, a nota vira tombstone com cópia guardada).
 - Todos os dispositivos precisam usar o mesmo Client ID: `appProperties` são visíveis só ao projeto OAuth que as gravou.
+
+## 9. Markdown e modos de edição
+
+O documento é sempre o texto Markdown, salvo e sincronizado como foi escrito. Nunca há HTML nem outro modelo de documento guardado.
+
+### 9.1 Formato e nome do arquivo (`features/notes/noteRules.ts`)
+
+- `Note.format` é opcional e não indexado, então **não houve mudança de versão do Dexie nem migração**. Campo ausente significa texto simples. Registros antigos não são regravados para recebê-lo.
+- Toda nota nova é `markdown` (`.md`, `text/markdown`). Nenhuma nota muda de formato sozinha. **Duplicar** cria uma nota `.md` independente com o mesmo conteúdo.
+- Um arquivo que já está no Drive mantém a extensão exata que tem (`.txt`, `.MD`, `.markdown` ou nenhuma). O nome só é enviado quando o usuário renomeia a nota.
+- `identifyFile()` decide o formato de um arquivo do Drive pela extensão, depois pelo tipo MIME e por fim pelo que já se sabia dele. Ele também reconhece `x.md.txt`, nome que uma versão antiga do app gera ao editar uma nota `.md` (seção 9.7).
+- Quebras de linha: um documento todo em CRLF é editado com `\n` e salvo de novo em CRLF (`utils/eol.ts`).
+
+### 9.2 Dois editores, uma sessão
+
+| | Markdown tradicional | Formatação visual (padrão) |
+|---|---|---|
+| Componente | `<textarea>` nativo (`SourceEditor`) | CodeMirror 6 (`VisualEditor`, carregado sob demanda) |
+| Sintaxe | Visível | Escondida, inclusive na linha do cursor |
+| Notas de texto simples | Sempre este | Nunca |
+
+- Os dois implementam `EditorSurface` (`src/editor/surface.ts`). Autosave, conflitos, menus, atalhos e busca só conhecem essa interface.
+- Ao trocar de modo, `useEditorSession` entrega ao novo editor o texto **que está na tela**, com o cursor, e não o último salvo. A troca não marca a nota como alterada. O histórico de desfazer recomeça: o do textarea pertence ao navegador, que não permite lê-lo nem preenchê-lo, e reaplicar um histórico sobre um texto alterado no outro modo poderia corromper a nota.
+- Se o editor visual não puder ser carregado, a nota continua aberta no textarea, com um aviso. O service worker guarda esse código na instalação, então o modo visual abre offline mesmo na primeira vez.
+- A preferência fica em `settings.preferences.editorMode`, só neste dispositivo. O padrão vale apenas para quem não tem esse valor salvo; `withDefaults()` nunca substitui um valor existente. O editor só é escolhido depois que a preferência é lida, para que o padrão não apareça por um instante a quem escolheu o outro modo.
+
+### 9.3 Por que CodeMirror 6
+
+Critério eliminatório: abrir e salvar sem editar não pode alterar o arquivo. Em 14 amostras de Markdown, o ciclo abrir e salvar devolveu o texto idêntico em:
+
+| Opção | Idênticas | Motivo |
+|---|---|---|
+| CodeMirror 6 | 14 de 14 | O documento é o próprio texto |
+| Milkdown (remark) | 2 de 14 | Reescreve a partir de uma árvore |
+| Tiptap | 1 de 14 | Idem |
+| Lexical | 1 de 14 | Idem |
+
+Com os outros, abrir uma nota já geraria alterações, envios e conflitos falsos. O preço é desenhar a formatação por conta própria.
+
+### 9.4 Como o modo visual funciona (`src/editor/visual/`)
+
+- `scan.ts` é a única leitura da árvore sintática. Dela saem o que desenhar (`decorations.ts`), onde o cursor pode parar (`caret.ts`) e o que os comandos alteram (`commands.ts`, `format.ts`).
+- `caret.ts` garante que nenhuma edição deixe metade de uma marca invisível (`**` sem par).
+- `pending.ts` mantém o negrito enquanto se digita um espaço no fim dele (`**palavra **` não é negrito em Markdown). Ao sair, o espaço vai para fora das marcas.
+- Só a parte visível é decorada. Clicar numa checkbox troca um único caractere.
+- O CodeMirror interrompe a análise depois de 20 ms por tecla e, num documento grande, entrega uma árvore que pode terminar antes do cursor. Decidir uma edição com ela deixaria marcas órfãs. Por isso `tree.ts` sempre espera a árvore chegar ao ponto editado: num aparelho lento a tecla demora, mas não erra.
+- As linhas escondidas são lidas por bloco e reaproveitadas entre edições, porque o parser mantém o mesmo objeto para um bloco que não mudou.
+- Nada que seja escondido ou substituído pode conter uma quebra de linha (o CodeMirror lança uma exceção). Links e imagens divididos em duas linhas aparecem como foram escritos.
+
+### 9.5 Segurança
+
+- O conteúdo do Drive não é confiável. Nada do documento passa por `innerHTML`: os widgets usam a API do DOM e `textContent`. **HTML no documento aparece como texto** e nunca é interpretado, por isso não há sanitizador.
+- `links.ts` só abre `http`, `https`, `mailto` e `tel`, com `noopener`, e só por ação deliberada (Ctrl+clique ou o botão do balão).
+- Imagens só carregam por `https`, sem `referrer`. As demais viram um rótulo. Abrir uma nota com imagem remota ainda revela o endereço IP ao servidor da imagem.
+
+### 9.6 Limitações
+
+- Links por referência (`[a][1]`), notas de rodapé e HTML aparecem como foram escritos.
+- O alinhamento de colunas (`:---:`) é preservado no arquivo, mas não é desenhado.
+- Documentos muito grandes ficam lentos nos dois modos. No tradicional, o custo é do próprio textarea do navegador.
+- No Windows com teclado ABNT2, Ctrl+Alt+1 a 6 equivale a AltGr e digita `¹²³£¢¬` em vez de aplicar o título. Use o menu de título ou digite `# `.
+
+### 9.7 Convivência com versões anteriores ao Markdown
+
+A versão antiga monta o nome como `${título}.txt` e, a cada envio, corrige o nome do arquivo se ele for diferente. Para ela, `nota.md` é uma nota chamada "nota.md".
+
+| Na versão antiga | Nome do arquivo depois | Na versão nova |
+|---|---|---|
+| Só sincronizar, ou excluir | `nota.md` | Sem efeito |
+| Editar, restaurar ou resolver um conflito a favor do texto local | `nota.md.txt` | Continua sendo a nota Markdown "nota" |
+| Renomear para "agenda" | `agenda.txt` | Vira texto simples, com o mesmo conteúdo |
+
+- O conteúdo não se perde e não surgem duplicatas: o vínculo é o ID da nota em `appProperties`, não o nome.
+- O app novo não devolve o nome sozinho. Com uma versão antiga ainda em uso, as duas renomeariam o arquivo sem parar. O nome volta a `.md` quando a nota é renomeada no app novo.
+- **Reconhecimento:** um dispositivo que recebeu a nota na versão antiga a registrou como texto, com o título "nota.md". No início de cada sincronização, `recognizeMarkdown()` corrige as notas cujo último nome conhecido no Drive termina em `.md` (ou `.markdown`). Só mudam formato e título locais, inclusive os guardados no conflito e na base de comparação. Conteúdo, datas, versões, hash e fila ficam iguais, e nada é enviado ao Drive. Repetir não tem efeito.
+- Uma nota que o dispositivo já conhecia como `nota.md.txt` continua como texto: pelo nome, ela pode ser uma nota antiga chamada "nota.md".

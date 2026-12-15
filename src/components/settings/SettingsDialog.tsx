@@ -12,12 +12,17 @@ import { useSettings } from '@/features/settings/useSettings'
 import { cn } from '@/lib/utils'
 import { requestPersistentStorage, type PersistenceState } from '@/services/storage/persistence'
 import { settingsRepository } from '@/services/storage/settingsRepository'
-import { FONT_SIZE_MAX, FONT_SIZE_MIN, type ThemePreference } from '@/types/settings'
+import { FONT_SIZE_MAX, FONT_SIZE_MIN, type EditorMode, type ThemePreference } from '@/types/settings'
 
 const THEMES: { value: ThemePreference; label: string }[] = [
   { value: 'light', label: 'Claro' },
   { value: 'dark', label: 'Escuro' },
   { value: 'system', label: 'Sistema' },
+]
+
+const EDITOR_MODES: { value: EditorMode; label: string }[] = [
+  { value: 'markdown', label: 'Markdown tradicional' },
+  { value: 'visual', label: 'Formatação visual' },
 ]
 
 const PERSISTENCE_LABEL: Record<PersistenceState, string> = {
@@ -38,11 +43,43 @@ function Row({ label, htmlFor, children }: { label: string; htmlFor?: string; ch
   )
 }
 
+function Choice<T extends string>({
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  label: string
+  options: { value: T; label: string }[]
+  value: T
+  onChange(value: T): void
+}) {
+  return (
+    <div role="radiogroup" aria-label={label} className="flex rounded-md border p-0.5">
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          role="radio"
+          aria-checked={value === o.value}
+          onClick={() => onChange(o.value)}
+          className={cn(
+            'rounded-sm px-2.5 py-1 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring',
+            value === o.value ? 'bg-accent font-medium' : 'text-muted-foreground hover:text-foreground',
+          )}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 export function SettingsDialog() {
   const { dialog, setDialog } = useWorkspace()
   const { settings } = useSettings()
   const { preference, setTheme } = useTheme()
-  const { fontSize, wordWrap, showStatusBar } = settings.preferences
+  const { editorMode, fontSize, wordWrap, showStatusBar } = settings.preferences
   const open = dialog?.type === 'settings'
   const [persistence, setPersistence] = useState<PersistenceState | null>(null)
 
@@ -63,23 +100,7 @@ export function SettingsDialog() {
             Aparência
           </h3>
           <Row label="Tema">
-            <div role="radiogroup" aria-label="Tema" className="flex rounded-md border p-0.5">
-              {THEMES.map((t) => (
-                <button
-                  key={t.value}
-                  type="button"
-                  role="radio"
-                  aria-checked={preference === t.value}
-                  onClick={() => setTheme(t.value)}
-                  className={cn(
-                    'rounded-sm px-2.5 py-1 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                    preference === t.value ? 'bg-accent font-medium' : 'text-muted-foreground hover:text-foreground',
-                  )}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
+            <Choice label="Tema" options={THEMES} value={preference} onChange={setTheme} />
           </Row>
         </section>
 
@@ -89,6 +110,18 @@ export function SettingsDialog() {
           <h3 id="settings-editor" className="text-xs font-medium text-muted-foreground uppercase">
             Editor
           </h3>
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-1">
+            <span className="text-sm">Modo de edição</span>
+            <Choice
+              label="Modo de edição"
+              options={EDITOR_MODES}
+              value={editorMode}
+              onChange={(v) => void settingsRepository.updatePreferences({ editorMode: v })}
+            />
+            <p className="basis-full text-xs text-muted-foreground">
+              Muda só a aparência: o arquivo continua em Markdown. Anotações .txt são sempre editadas como texto simples.
+            </p>
+          </div>
           <Row label="Tamanho da fonte">
             <div className="flex items-center gap-1">
               <Button

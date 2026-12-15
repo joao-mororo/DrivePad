@@ -31,7 +31,7 @@ async function link(noteId: string, account: DriveAccount) {
 }
 
 export function Sidebar() {
-  const { notes, activeNote, openNote, createNote, deleteNote, setDialog, sidebarOpen, setSidebarOpen, isMobile } =
+  const { notes, activeNote, openNote, createNote, deleteNote, duplicateNote, setDialog, sidebarOpen, setSidebarOpen, isMobile } =
     useWorkspace()
 
   const account = useCurrentAccount()
@@ -100,6 +100,7 @@ export function Sidebar() {
                   }
                   onOpen={() => openNote(note.id)}
                   onRename={() => setDialog({ type: 'rename', noteId: note.id })}
+                  onDuplicate={() => void duplicateNote(note.id)}
                   onDelete={() => void deleteNote(note.id)}
                 />
               ))}

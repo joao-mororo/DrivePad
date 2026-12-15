@@ -1,6 +1,6 @@
 # DrivePad
 
-*Your notes, everywhere.* Um bloco de notas minimalista, inspirado no Bloco de Notas do Windows 11, que funciona offline e sincroniza cada anotação como um arquivo `.txt` numa pasta DrivePad do Google Drive.
+*Your notes, everywhere.* Um bloco de notas minimalista, inspirado no Bloco de Notas do Windows 11, que funciona offline e sincroniza cada anotação como um arquivo Markdown (`.md`) numa pasta DrivePad do Google Drive. Anotações `.txt` antigas continuam como estão.
 
 ## Estado atual
 
@@ -9,7 +9,8 @@
 | 1. Fundação e editor local | ✅ Concluída |
 | 2. Google Drive (auth, pasta, sincronização bidirecional, conflitos) | ✅ Concluída |
 | 3. PWA (instalação, offline, atualização segura) | ✅ Concluída |
-| 4. Refinamento | ⏳ |
+| 4. Markdown (`.md`, edição tradicional e visual) | ✅ Concluída |
+| 5. Refinamento | ⏳ |
 
 A arquitetura, os riscos e as decisões estão em [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Para conectar o Google Drive, veja [docs/GOOGLE_SETUP.md](docs/GOOGLE_SETUP.md). Instalação, offline e atualizações: [docs/PWA.md](docs/PWA.md).
 
@@ -38,8 +39,23 @@ npm run preview    # http://localhost:4173: testar instalação e modo offline
 | Desfazer / Refazer | Ctrl+Z / Ctrl+Y | ⌘Z / ⌘⇧Z |
 | Renomear | F2 | F2 |
 | Inserir hora/data | F5 | F5 |
-| Painel de anotações | Ctrl+B | ⌘B |
+| Painel de anotações (com o cursor no modo visual, o atalho é negrito) | Ctrl+B | ⌘B |
 | Zoom | Ctrl + / − / 0 | ⌘ + / − / 0 |
+
+### Formatação visual
+
+É o modo padrão. Para ver a sintaxe, escolha **Markdown tradicional** em **Configurações → Editor → Modo de edição** ou desmarque **Exibir → Formatação visual**. Só muda a aparência: o arquivo continua em Markdown.
+
+| Ação | Windows / Linux | macOS |
+|------|-----------------|-------|
+| Negrito / Itálico / Código | Ctrl+B / I / E | ⌘B / I / E |
+| Tachado | Ctrl+Shift+X | ⌘⇧X |
+| Link | Ctrl+K | ⌘K |
+| Lista numerada / com marcadores / de tarefas | Ctrl+Shift+7 / 8 / 9 | ⌘⇧7 / 8 / 9 |
+| Título 1 a 6 / texto normal | Ctrl+Alt+1…6 / 0 | ⌘⌥1…6 / 0 |
+| Marcar tarefa / sair do bloco | Ctrl+Enter | ⌘Enter |
+| Recuar / desfazer recuo | Tab / Shift+Tab | Tab / ⇧Tab |
+| Abrir link | Ctrl+clique | ⌘+clique |
 
 O Chrome não permite que páginas interceptem Ctrl+N em uma aba comum; por isso existe o Alt+N.
 
@@ -50,6 +66,7 @@ src/
 ├── app/            App.tsx e providers (tema, workspace)
 ├── components/     layout, editor, notes, settings, sync, ui (shadcn customizado)
 ├── features/       regras de negócio puras (títulos, busca) e hooks de domínio
+├── editor/         interface comum dos editores, regras de lista e editor visual (CodeMirror)
 ├── hooks/          sessão do editor (autosave), atalhos, media queries
 ├── services/       storage (repositórios Dexie), google (auth, cliente Drive, pasta), sync (motor, fila, agendador, conflitos), pwa (service worker, atualização, instalação)
 ├── database/       Dexie: schema versionado

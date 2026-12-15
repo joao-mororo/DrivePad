@@ -1,4 +1,4 @@
-import { CloudUpload, HardDrive, MoreHorizontal, Pencil, Trash2, TriangleAlert, UserRound } from 'lucide-react'
+import { CloudUpload, Copy, HardDrive, MoreHorizontal, Pencil, Trash2, TriangleAlert, UserRound } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -20,6 +20,7 @@ interface NoteListItemProps {
   badge?: NoteBadge
   onOpen(): void
   onRename(): void
+  onDuplicate(): void
   onDelete(): void
   /** Offered for local-only notes while an account is connected: label + action. */
   link?: { label: string; onSelect(): void }
@@ -36,7 +37,7 @@ function preview(content: string): string {
   return line.trim().slice(0, 80)
 }
 
-export function NoteListItem({ note, active, badge = null, onOpen, onRename, onDelete, link }: NoteListItemProps) {
+export function NoteListItem({ note, active, badge = null, onOpen, onRename, onDuplicate, onDelete, link }: NoteListItemProps) {
   const shown = badge ? BADGES[badge] : null
   return (
     <li className="group/item relative">
@@ -89,6 +90,9 @@ export function NoteListItem({ note, active, badge = null, onOpen, onRename, onD
         <DropdownMenuContent align="end" className="min-w-40 max-w-72">
           <DropdownMenuItem onSelect={onRename}>
             <Pencil /> Renomear <DropdownMenuShortcut>F2</DropdownMenuShortcut>
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={onDuplicate}>
+            <Copy /> Duplicar
           </DropdownMenuItem>
           {link && (
             <DropdownMenuItem onSelect={link.onSelect}>

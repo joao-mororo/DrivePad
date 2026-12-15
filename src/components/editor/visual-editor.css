@@ -1,0 +1,259 @@
+/* Visual mode: Markdown drawn as formatted text. The classes come from src/editor/visual/decorations.ts. */
+.visual-editor {
+  --code-keyword: #8250df;
+  --code-string: #0a6640;
+  --code-number: #b35900;
+  --code-name: #0550ae;
+  --md-surface: color-mix(in oklab, var(--foreground) 5%, transparent);
+  --md-step: 1.75em;
+  --md-quote-step: 1.1em;
+}
+.dark .visual-editor {
+  --code-keyword: #c8a5ff;
+  --code-string: #8fd6a8;
+  --code-number: #ffb77a;
+  --code-name: #8cc8ff;
+}
+
+.visual-editor .cm-editor {
+  height: 100%;
+  outline: none;
+}
+.visual-editor .cm-scroller {
+  font-family: var(--font-sans);
+  line-height: 1.625;
+  overflow: auto;
+}
+.visual-editor .cm-content {
+  padding: 0.75rem 0;
+  caret-color: var(--foreground);
+  min-width: 0;
+}
+.visual-editor .cm-line {
+  padding: 0 1rem;
+}
+@media (min-width: 768px) {
+  .visual-editor .cm-line {
+    padding: 0 1.5rem;
+  }
+}
+.visual-editor .cm-content ::selection,
+.visual-editor .cm-line::selection {
+  background: color-mix(in oklab, var(--primary) 30%, transparent);
+}
+.visual-editor .cm-placeholder {
+  color: color-mix(in oklab, var(--muted-foreground) 70%, transparent);
+}
+.visual-editor .md-match {
+  background: color-mix(in oklab, var(--primary) 35%, transparent);
+  border-radius: 2px;
+}
+
+/* Text */
+.visual-editor .md-strong {
+  font-weight: 700;
+}
+.visual-editor .md-em {
+  font-style: italic;
+}
+.visual-editor .md-strike {
+  text-decoration: line-through;
+}
+.visual-editor .md-code-inline {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  background: var(--md-surface);
+  border-radius: 0.25em;
+  padding: 0.1em 0.3em;
+}
+.visual-editor .md-link {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.visual-editor .md-raw {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  color: var(--muted-foreground);
+}
+
+/* Titles */
+.visual-editor .md-heading {
+  font-weight: 650;
+  line-height: 1.3;
+  padding-top: 0.4em;
+  padding-bottom: 0.15em;
+}
+.visual-editor .md-h1 { font-size: 1.75em; }
+.visual-editor .md-h2 { font-size: 1.45em; }
+.visual-editor .md-h3 { font-size: 1.22em; }
+.visual-editor .md-h4 { font-size: 1.08em; }
+.visual-editor .md-h5 { font-size: 1em; }
+.visual-editor .md-h6 { font-size: 0.92em; color: var(--muted-foreground); }
+
+/* Lists and quotes: indentation by padding, so wrapped lines stay aligned. */
+.visual-editor .cm-line.md-li,
+.visual-editor .cm-line.md-quote {
+  padding-left: calc(1rem + var(--md-quotes, 0) * var(--md-quote-step) + var(--md-depth, 0) * var(--md-step));
+}
+@media (min-width: 768px) {
+  .visual-editor .cm-line.md-li,
+  .visual-editor .cm-line.md-quote {
+    padding-left: calc(1.5rem + var(--md-quotes, 0) * var(--md-quote-step) + var(--md-depth, 0) * var(--md-step));
+  }
+}
+.visual-editor .cm-line.md-li-first {
+  text-indent: calc(var(--md-step) * -1);
+}
+.visual-editor .md-marker {
+  display: inline-block;
+  box-sizing: border-box;
+  min-width: var(--md-step);
+  padding-right: 0.5em;
+  text-indent: 0;
+  text-align: right;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+.visual-editor .md-task {
+  padding-right: 0.45em;
+}
+.visual-editor .md-task input {
+  width: 1.05em;
+  height: 1.05em;
+  margin: 0;
+  vertical-align: -0.15em;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+.visual-editor .md-done {
+  color: var(--muted-foreground);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in oklab, var(--muted-foreground) 50%, transparent);
+}
+.visual-editor .md-quote {
+  color: color-mix(in oklab, var(--foreground) 80%, transparent);
+  background-image: repeating-linear-gradient(to right, var(--border) 0 3px, transparent 3px var(--md-quote-step));
+  background-repeat: no-repeat;
+  background-position: 1rem 0;
+  background-size: calc((var(--md-quotes) - 1) * var(--md-quote-step) + 3px) 100%;
+}
+@media (min-width: 768px) {
+  .visual-editor .md-quote {
+    background-position-x: 1.5rem;
+  }
+}
+
+/* Code blocks */
+.visual-editor .md-code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  background-color: var(--md-surface);
+  tab-size: 4;
+}
+.visual-editor .md-code-open {
+  font-family: var(--font-sans);
+  font-size: 0.75em;
+  color: var(--muted-foreground);
+  padding-top: 0.35em;
+}
+.visual-editor .md-code-first {
+  border-radius: 6px 6px 0 0;
+}
+.visual-editor .md-code-last {
+  border-radius: 0 0 6px 6px;
+  padding-bottom: 0.5em;
+}
+
+/* Tables: each source line is a row; consecutive rows form one table. */
+.visual-editor .cm-line.md-tr {
+  display: table-row;
+  /* A row takes no margin: this lines the table up with the text. */
+  position: relative;
+  left: 1rem;
+}
+@media (min-width: 768px) {
+  .visual-editor .cm-line.md-tr {
+    left: 1.5rem;
+  }
+}
+.visual-editor .md-cell {
+  display: table-cell;
+  border: 0 solid var(--border);
+  border-width: 0 1px 1px 0;
+  padding: 0.25em 0.75em;
+  min-width: 3.5em;
+  vertical-align: top;
+}
+.visual-editor .md-cell:first-of-type {
+  border-left-width: 1px;
+}
+.visual-editor .md-th .md-cell {
+  font-weight: 600;
+  background: var(--md-surface);
+  border-top-width: 1px;
+}
+.visual-editor .md-empty-cell {
+  display: inline-block;
+  min-width: 2em;
+}
+
+.visual-editor .md-rule {
+  display: inline-block;
+  width: 100%;
+  height: 1px;
+  background: var(--border);
+  vertical-align: middle;
+}
+.visual-editor .md-image img {
+  display: inline-block;
+  max-width: 100%;
+  max-height: 24rem;
+  border-radius: 4px;
+  vertical-align: bottom;
+}
+.visual-editor .md-image-missing {
+  font-size: 0.85em;
+  color: var(--muted-foreground);
+  background: var(--md-surface);
+  border-radius: 4px;
+  padding: 0.15em 0.5em;
+}
+
+.visual-editor .cm-tooltip:has(.md-link-tooltip),
+.visual-editor .cm-tooltip.md-link-tooltip {
+  z-index: 20;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.12);
+}
+.visual-editor .md-link-tooltip {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  max-width: min(24rem, 90vw);
+  padding: 0.25rem 0.25rem 0.25rem 0.6rem;
+  font-family: var(--font-sans);
+  font-size: 12px;
+}
+.visual-editor .md-link-tooltip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+.visual-editor .md-link-tooltip button {
+  flex-shrink: 0;
+  border-radius: 4px;
+  padding: 0.2rem 0.5rem;
+  color: var(--primary);
+}
+.visual-editor .md-link-tooltip button:hover {
+  background: var(--accent);
+}
+.visual-editor .cm-editor:not(.cm-focused) .md-link-tooltip {
+  display: none;
+}

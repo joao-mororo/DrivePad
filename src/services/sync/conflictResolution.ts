@@ -1,7 +1,7 @@
 import type { DrivePadDatabase } from '@/database/db'
-import { uniqueTitle } from '@/features/notes/noteRules'
+import { formatOf, identifyFile, uniqueTitle } from '@/features/notes/noteRules'
 import { enqueue } from '@/services/storage/syncQueueRepository'
-import type { Note, NoteConflict, NoteRevision } from '@/types/note'
+import type { Note, NoteConflict, NoteFormat, NoteRevision } from '@/types/note'
 import { md5 } from '@/utils/md5'
 
 /**
@@ -19,6 +19,11 @@ export type ConflictChoice =
   | { type: 'merge'; content: string }
 
 export class ConflictResolutionError extends Error {}
+
+/** Format of Drive's version: its file may have been renamed to another extension meanwhile. */
+function remoteFormat(note: Note, conflict: NoteConflict): NoteFormat {
+  return conflict.remoteName ? identifyFile({ name: conflict.remoteName }, note).format : formatOf(note)
+}
 
 /** Base fields pointing at the remote version seen in the conflict. */
 function baseFromConflict(conflict: NoteConflict) {
@@ -49,6 +54,7 @@ export function createConflictResolver(database: DrivePadDatabase, now: () => nu
       accountId: note.accountId,
       title: source === 'local' ? note.title : (c.remoteTitle ?? note.title),
       content,
+      format: source === 'local' ? formatOf(note) : remoteFormat(note, c),
       source,
       reason: 'conflict-resolved',
       createdAt: now(),
@@ -78,6 +84,7 @@ export function createConflictResolver(database: DrivePadDatabase, now: () => nu
             ...baseFromConflict(c),
             title: c.remoteTitle ?? note.title,
             content: c.remoteContent ?? note.content,
+            format: remoteFormat(note, c),
             syncedVersion: localVersion,
             syncStatus: 'synced',
           })
@@ -95,8 +102,9 @@ export function createConflictResolver(database: DrivePadDatabase, now: () => nu
         const titles = (await database.notes.filter((n) => n.deletedAt === null).toArray()).map((n) => n.title)
         const copy: Note = {
           id: crypto.randomUUID(),
-          title: uniqueTitle(`${c.remoteTitle ?? note.title} (Drive)`, titles),
+          title: uniqueTitle(`${c.remoteTitle ?? note.title} (Drive)`, titles, remoteFormat(note, c)),
           content: c.remoteContent,
+          format: remoteFormat(note, c),
           createdAt: timestamp,
           updatedAt: timestamp,
           deletedAt: null,
@@ -166,6 +174,7 @@ export function createConflictResolver(database: DrivePadDatabase, now: () => nu
           deletedAt: null,
           title: c.remoteTitle ?? note.title,
           content: c.remoteContent ?? note.content,
+          format: remoteFormat(note, c),
           syncedVersion: localVersion,
           syncStatus: 'synced',
         })
@@ -195,8 +204,10 @@ export function createConflictResolver(database: DrivePadDatabase, now: () => nu
         const titles = (await database.notes.filter((n) => n.deletedAt === null).toArray()).map((n) => n.title)
         const note: Note = {
           id: crypto.randomUUID(),
-          title: uniqueTitle(`${revision.title} (recuperada)`, titles),
+          title: uniqueTitle(`${revision.title} (recuperada)`, titles, revision.format ?? 'text'),
           content: revision.content,
+          // Copies made before Markdown support have no format: they come back as the plain text they were.
+          format: revision.format ?? 'text',
           createdAt: timestamp,
           updatedAt: timestamp,
           deletedAt: null,

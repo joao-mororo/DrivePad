@@ -11,7 +11,7 @@ let phone: Device
 let resolver: ConflictResolver
 
 async function sharedNote(content = 'base') {
-  const note = await laptop.notes.create({ title: 'Plano', content, accountId: 'alice' })
+  const note = await laptop.notes.create({ title: 'Plano', content, accountId: 'alice', format: 'text' })
   await laptop.sync()
   await phone.sync()
   return note

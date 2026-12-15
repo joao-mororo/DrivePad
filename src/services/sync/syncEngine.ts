@@ -1,6 +1,6 @@
-import { titleFromFileName, toFileName } from '@/features/notes/noteRules'
+import { formatOf, identifyFile, MARKDOWN_MIME_TYPE, toFileName } from '@/features/notes/noteRules'
 import { AppFolderError, createAppFolderService } from '@/services/google/appFolder'
-import { NOTE_ID_KEY, type DriveApi } from '@/services/google/driveClient'
+import { NOTE_ID_KEY, NOTE_MIME_TYPE, type DriveApi, type NoteFileChanges } from '@/services/google/driveClient'
 import { authLossOf, DriveApiError, type AuthLossReason } from '@/services/google/driveErrors'
 import type { AccountsRepository } from '@/services/storage/accountsRepository'
 import type { DriveFile } from '@/types/google'
@@ -168,7 +168,7 @@ export function createSyncEngine({ drive, store, accounts, withLock = memoryLock
         // A synced tombstone whose file is alive again (even with the same text):
         // it was restored on another device.
         const content = remoteContentChanged ? await drive.downloadContent(remote.id) : note.content
-        if (await store.applyRemote(note.id, note.localVersion, { title: titleFromFileName(remote.name), content }, remote)) {
+        if (await store.applyRemote(note.id, note.localVersion, { ...identifyFile(remote, note), content }, remote)) {
           result.downloaded++
         }
         return
@@ -178,8 +178,8 @@ export function createSyncEngine({ drive, store, accounts, withLock = memoryLock
 
       if (!unsynced) {
         const content = remoteContentChanged ? await drive.downloadContent(remote.id) : note.content
-        const title = remoteNameChanged ? titleFromFileName(remote.name) : note.title
-        if (await store.applyRemote(note.id, note.localVersion, { title, content }, remote)) result.downloaded++
+        const identity = remoteNameChanged ? identifyFile(remote, note) : { title: note.title }
+        if (await store.applyRemote(note.id, note.localVersion, { ...identity, content }, remote)) result.downloaded++
         return
       }
 
@@ -196,8 +196,10 @@ export function createSyncEngine({ drive, store, accounts, withLock = memoryLock
         }
       }
       const localTitleChanged = note.title !== note.syncedTitle
-      const title = !localTitleChanged && remoteNameChanged ? titleFromFileName(remote.name) : note.title
-      await store.mergeRemote(note.id, note.localVersion, { title, content }, remote, remoteContent)
+      // The format follows the file's extension even when the local title wins.
+      const renamed = remoteNameChanged ? identifyFile(remote, note) : null
+      const title = renamed && !localTitleChanged ? renamed.title : note.title
+      await store.mergeRemote(note.id, note.localVersion, { title, content, format: renamed?.format }, remote, remoteContent)
       if (remoteContent !== null && !localContentChanged) result.downloaded++
     }
 
@@ -217,7 +219,7 @@ export function createSyncEngine({ drive, store, accounts, withLock = memoryLock
     ) {
       const raised = await store.raiseConflict(note.id, note.localVersion, {
         kind,
-        remoteTitle: remote ? titleFromFileName(remote.name) : null,
+        remoteTitle: remote ? identifyFile(remote, note).title : null,
         remoteContent,
         remoteMd5: remote?.md5Checksum ?? null,
         remoteName: remote?.name ?? null,
@@ -263,14 +265,21 @@ export function createSyncEngine({ drive, store, accounts, withLock = memoryLock
     }
 
     async function pushUpsert(note: Note, sent: SentSnapshot, folderId: string): Promise<PushOutcome> {
-      const name = toFileName(sent.title)
+      const nameOver = (existing: string | null) => toFileName({ title: sent.title, remoteName: existing, format: note.format })
+      const name = nameOver(note.remoteName)
+      const mimeType = formatOf(note) === 'markdown' ? MARKDOWN_MIME_TYPE : NOTE_MIME_TYPE
 
       if (note.driveFileId === null) {
         // Idempotent create: a previous attempt may have created the file and lost the response.
         const orphan = await drive.findNoteFile(folderId, note.id)
         const file = orphan
-          ? await drive.updateNoteFile(orphan.id, { name, content: sent.content, ...(orphan.trashed ? { trashed: false } : {}) })
-          : await drive.createNoteFile(folderId, { noteId: note.id, name, content: sent.content })
+          ? await drive.updateNoteFile(orphan.id, {
+              name: nameOver(orphan.name),
+              mimeType,
+              content: sent.content,
+              ...(orphan.trashed ? { trashed: false } : {}),
+            })
+          : await drive.createNoteFile(folderId, { noteId: note.id, name, mimeType, content: sent.content })
         await store.recordUploaded(note.id, sent, file)
         result.uploaded++
         return 'done'
@@ -306,10 +315,14 @@ export function createSyncEngine({ drive, store, accounts, withLock = memoryLock
         return 'conflict'
       }
 
-      const changes: { content?: string; name?: string } = {}
-      if (md5(sent.content) !== remote.md5Checksum) changes.content = sent.content
+      const changes: NoteFileChanges = {}
+      if (md5(sent.content) !== remote.md5Checksum) {
+        changes.content = sent.content
+        if (mimeType === MARKDOWN_MIME_TYPE) changes.mimeType = mimeType
+      }
       const localRenamed = sent.title !== note.syncedTitle
-      if (name !== remote.name && (localRenamed || remote.name === note.remoteName)) changes.name = name
+      // Only a rename made here changes the file's name: an edit never "fixes" the name of an existing document.
+      if (name !== remote.name && localRenamed) changes.name = name
       const file = Object.keys(changes).length > 0 ? await drive.updateNoteFile(remote.id, changes) : remote
       await store.recordUploaded(note.id, sent, file)
       if (file !== remote) result.uploaded++
@@ -357,6 +370,8 @@ export function createSyncEngine({ drive, store, accounts, withLock = memoryLock
       try {
         await store.resetInterrupted()
         await store.cleanupOrphans()
+        // Before anything is compared or sent: names and conflicts depend on the format.
+        await store.recognizeMarkdown(accountId)
         guard()
         const folder = await folders.ensure(accountId)
         if (folder.lostFolderId) await store.relinkAfterFolderLoss(accountId)

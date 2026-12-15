@@ -10,8 +10,9 @@ import {
 } from 'react'
 import { toast } from 'sonner'
 import { useLiveQuery } from 'dexie-react-hooks'
+import type { EditorSurface } from '@/editor/surface'
 import { useNotes } from '@/features/notes/useNotes'
-import { toFileName, type TitleValidation } from '@/features/notes/noteRules'
+import { formatOf, MARKDOWN_MIME_TYPE, toFileName, type TitleValidation } from '@/features/notes/noteRules'
 import { useSettings } from '@/features/settings/useSettings'
 import { useCurrentAccount } from '@/features/sync/useSync'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
@@ -23,7 +24,8 @@ export type SaveState = 'saved' | 'dirty' | 'saving' | 'error'
 
 /** What the editor exposes to menus and shortcuts. */
 export interface EditorHandle {
-  textarea: HTMLTextAreaElement | null
+  /** The active editor, whatever the mode. Null while it loads. */
+  readonly surface: EditorSurface | null
   /** Persists any pending change immediately. */
   flush(): Promise<void>
   hasUnsavedChanges(): boolean
@@ -45,11 +47,13 @@ interface WorkspaceContextValue {
   activeNote: Note | null | undefined
   openNote(id: string): void
   createNote(): Promise<void>
-  createNoteFromDraft(content: string): Promise<Note>
+  createNoteFromDraft(content: string, fromId?: string): Promise<Note>
   activateNote(id: string): void
   /** False until the notes and the last opened note have been read. */
   ready: boolean
   deleteNote(id: string): Promise<void>
+  /** Creates an independent `.md` copy and opens it. */
+  duplicateNote(id: string): Promise<void>
   renameNote(id: string, title: string): Promise<TitleValidation>
   saveNow(): Promise<void>
   downloadActive(): Promise<void>
@@ -139,7 +143,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setActiveNoteId(id)
       setFindOpen(false)
       if (isMobile) setMobileSidebarOpen(false)
-      else requestAnimationFrame(() => editorRef.current?.textarea?.focus())
+      else requestAnimationFrame(() => editorRef.current?.surface?.focus())
     },
     [isMobile],
   )
@@ -150,7 +154,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       const note = await notesRepository.create({ accountId: accountIdRef.current })
       setActiveNoteId(note.id)
       if (isMobile) setMobileSidebarOpen(false)
-      requestAnimationFrame(() => editorRef.current?.textarea?.focus())
+      requestAnimationFrame(() => editorRef.current?.surface?.focus())
     } catch (error) {
       reportStorageError('Não foi possível criar a anotação.', error)
     }
@@ -158,7 +162,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   /** Creates the note for text typed into the empty editor; the editor activates it. */
   const createNoteFromDraft = useCallback(
-    (content: string) => notesRepository.create({ content, accountId: accountIdRef.current }),
+    async (content: string, fromId?: string) => {
+      // Text rescued from a note deleted elsewhere keeps being what it was.
+      const source = fromId ? await notesRepository.get(fromId) : undefined
+      return notesRepository.create({
+        content,
+        accountId: accountIdRef.current,
+        ...(source ? { format: formatOf(source) } : {}),
+      })
+    },
     [],
   )
 
@@ -194,6 +206,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [activeNoteId, notes],
   )
 
+  const duplicateNote = useCallback(
+    async (id: string) => {
+      try {
+        if (id === activeNoteId) await editorRef.current?.flush() // the copy includes what was just typed
+        const copy = await notesRepository.duplicate(id)
+        if (copy) openNote(copy.id)
+      } catch (error) {
+        reportStorageError('Não foi possível duplicar a anotação.', error)
+      }
+    },
+    [activeNoteId, openNote],
+  )
+
   const renameNote = useCallback(async (id: string, title: string) => {
     try {
       return await notesRepository.rename(id, title)
@@ -210,11 +235,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const downloadActive = useCallback(async () => {
     if (!activeNote) return
     await editorRef.current?.flush()
-    const content = editorRef.current?.textarea?.value ?? activeNote.content
-    const url = URL.createObjectURL(new Blob([content], { type: 'text/plain;charset=utf-8' }))
+    // As stored (the flush above just saved it), with the note's own line breaks.
+    const content = (await notesRepository.get(activeNote.id))?.content ?? activeNote.content
+    const url = URL.createObjectURL(new Blob([content], { type: `${formatOf(activeNote) === 'markdown' ? MARKDOWN_MIME_TYPE : 'text/plain'};charset=utf-8` }))
     const link = document.createElement('a')
     link.href = url
-    link.download = toFileName(activeNote.title)
+    link.download = toFileName(activeNote)
     link.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   }, [activeNote])
@@ -228,6 +254,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     activateNote,
     ready: initialized,
     deleteNote,
+    duplicateNote,
     renameNote,
     saveNow,
     downloadActive,

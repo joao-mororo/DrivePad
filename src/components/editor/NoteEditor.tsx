@@ -1,15 +1,41 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ComponentType } from 'react'
+import { toast } from 'sonner'
 import { TriangleAlert } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useWorkspace } from '@/app/providers/WorkspaceProvider'
 import { FindBar } from '@/components/editor/FindBar'
-import { StatusBar, type CaretInfo } from '@/components/layout/StatusBar'
-import { toFileName } from '@/features/notes/noteRules'
+import { SourceEditor, type EditorViewProps } from '@/components/editor/SourceEditor'
+import { StatusBar } from '@/components/layout/StatusBar'
+import type { CaretInfo, EditorSurface } from '@/editor/surface'
+import { formatOf, toFileName } from '@/features/notes/noteRules'
 import { useSettings } from '@/features/settings/useSettings'
 import { useEditorSession } from '@/hooks/useEditorSession'
-import { cn } from '@/lib/utils'
 import { formatFull, formatRelative } from '@/utils/date'
-import { caretPosition } from '@/utils/text'
+
+/** Loads the visual editor the first time it is needed (from the app's own cache when offline). Null until it is ready. */
+function useVisualEditor(enabled: boolean): ComponentType<EditorViewProps> | null {
+  const [component, setComponent] = useState<ComponentType<EditorViewProps> | null>(null)
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    if (!enabled || component || failed) return
+    let active = true
+    import('@/components/editor/VisualEditor').then(
+      (m) => active && setComponent(() => m.default),
+      (error: unknown) => {
+        console.error('Could not load the visual editor', error)
+        if (!active) return
+        setFailed(true)
+        toast.warning('Não foi possível abrir a formatação visual.', {
+          description: 'A anotação continua disponível no modo Markdown. Recarregue a página para tentar de novo.',
+        })
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [enabled, component, failed])
+  return component
+}
 
 export function NoteEditor() {
   const {
@@ -25,14 +51,25 @@ export function NoteEditor() {
     isMobile,
     ready,
   } = useWorkspace()
-  const { settings } = useSettings()
-  const { wordWrap, fontSize, showStatusBar } = settings.preferences
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const { settings, loaded } = useSettings()
+  const { editorMode, wordWrap, fontSize, showStatusBar } = settings.preferences
+  const [surface, setSurface] = useState<EditorSurface | null>(null)
   const [caret, setCaret] = useState<CaretInfo>({ line: 1, column: 1, length: 0 })
 
-  const { handle, onInput } = useEditorSession({
+  // Plain-text notes are never formatted. While a note loads, the editor on screen stays.
+  const [shown, setShown] = useState({ markdown: true, visual: false })
+  // Nor is an editor chosen before the saved preference is known: the default is not the user's choice.
+  if (activeNote !== undefined && loaded) {
+    const markdown = activeNote === null || formatOf(activeNote) === 'markdown'
+    const visual = markdown && editorMode === 'visual'
+    if (shown.markdown !== markdown || shown.visual !== visual) setShown({ markdown, visual })
+  }
+  const VisualEditor = useVisualEditor(loaded && editorMode === 'visual')
+  const visual = shown.visual && VisualEditor !== null
+
+  const { handle } = useEditorSession({
     note: activeNote,
-    textareaRef,
+    surface,
     createFromDraft: createNoteFromDraft,
     activate: activateNote,
     onSaveStateChange: setSaveState,
@@ -45,26 +82,48 @@ export function NoteEditor() {
     }
   }, [editorRef, handle])
 
-  // Status bar: recomputed at most once per frame.
-  const frame = useRef(0)
-  const updateCaret = useCallback(() => {
-    cancelAnimationFrame(frame.current)
-    frame.current = requestAnimationFrame(() => {
-      const textarea = textareaRef.current
-      if (!textarea) return
-      const { line, column } = caretPosition(textarea.value, textarea.selectionStart)
-      setCaret({ line, column, length: textarea.value.length })
-    })
-  }, [])
-
+  // When one editor replaces the other, the focus goes along if it was in the text.
+  const wantsFocus = useRef(!isMobile)
   useEffect(() => {
-    updateCaret()
-    const onSelectionChange = () => {
-      if (document.activeElement === textareaRef.current) updateCaret()
+    if (!surface) return
+    if (wantsFocus.current) surface.focus()
+    const onFocusIn = (e: FocusEvent) => {
+      wantsFocus.current = surface.contains(e.target)
     }
+    document.addEventListener('focusin', onFocusIn)
+    return () => document.removeEventListener('focusin', onFocusIn)
+  }, [surface])
+
+  // Status bar: recomputed at most once per frame.
+  useEffect(() => {
+    if (!surface) return
+    let frame = 0
+    const update = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => setCaret(surface.getCaret()))
+    }
+    const onSelectionChange = () => {
+      if (surface.contains(document.activeElement)) update()
+    }
+    update()
+    const unsubscribe = surface.onTextChange(update)
     document.addEventListener('selectionchange', onSelectionChange)
-    return () => document.removeEventListener('selectionchange', onSelectionChange)
-  }, [updateCaret, activeNote?.id])
+    return () => {
+      cancelAnimationFrame(frame)
+      unsubscribe()
+      document.removeEventListener('selectionchange', onSelectionChange)
+    }
+  }, [surface, activeNote?.id])
+
+  const editorProps = {
+    label: activeNote ? `Conteúdo de ${activeNote.title}` : 'Nova anotação',
+    placeholder: activeNote ? '' : 'Comece a escrever…',
+    readOnly: !ready,
+    wordWrap,
+    fontSize,
+    onSurface: setSurface,
+    onBlur: () => void saveNow(),
+  }
 
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-editor" aria-label="Editor">
@@ -77,7 +136,7 @@ export function NoteEditor() {
               title="Renomear (F2)"
               onClick={() => setDialog({ type: 'rename', noteId: activeNote.id })}
             >
-              {toFileName(activeNote.title)}
+              {toFileName(activeNote)}
             </button>
             <span className="ml-auto shrink-0 text-xs text-muted-foreground" title={formatFull(activeNote.updatedAt)}>
               Editado {formatRelative(activeNote.updatedAt)}
@@ -103,38 +162,15 @@ export function NoteEditor() {
         </div>
       )}
 
-      {findOpen && <FindBar textareaRef={textareaRef} onClose={() => setFindOpen(false)} />}
+      {findOpen && <FindBar surface={surface} onClose={() => setFindOpen(false)} />}
 
-      <textarea
-        ref={textareaRef}
-        className={cn(
-          'editor-surface min-h-0 flex-1 resize-none bg-editor px-4 py-3 font-mono leading-relaxed text-foreground outline-none placeholder:text-muted-foreground/70 md:px-6',
-          wordWrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre overflow-x-auto',
-        )}
-        style={{ fontSize: `${fontSize}px`, tabSize: 4 }}
-        wrap={wordWrap ? 'soft' : 'off'}
-        spellCheck={false}
-        autoCapitalize="sentences"
-        autoComplete="off"
-        autoFocus={!isMobile}
-        readOnly={!ready}
-        aria-label={activeNote ? `Conteúdo de ${activeNote.title}` : 'Nova anotação'}
-        placeholder={activeNote ? undefined : 'Comece a escrever…'}
-        onInput={() => {
-          onInput()
-          updateCaret()
-        }}
-        onBlur={() => void saveNow()}
-        onKeyDown={(e) => {
-          // Tab inserts a tab character, as in Notepad. Esc releases focus for keyboard users.
-          if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
-            e.preventDefault()
-            document.execCommand('insertText', false, '\t')
-          } else if (e.key === 'Escape') {
-            e.currentTarget.blur()
-          }
-        }}
-      />
+      {visual ? (
+        // Loaded once and kept in state: the same component on every render.
+        // oxlint-disable-next-line react/static-components
+        <VisualEditor {...editorProps} />
+      ) : (
+        <SourceEditor {...editorProps} markdown={shown.markdown} autoFocus={!isMobile} loadingVisual={shown.visual || !loaded} />
+      )}
 
       {showStatusBar && <StatusBar caret={caret} fontSize={fontSize} wordWrap={wordWrap} />}
     </section>

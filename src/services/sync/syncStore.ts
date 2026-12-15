@@ -1,8 +1,8 @@
 import type { DrivePadDatabase } from '@/database/db'
-import { titleFromFileName } from '@/features/notes/noteRules'
+import { formatOf, identifyFile, recognizeMarkdown } from '@/features/notes/noteRules'
 import { enqueue } from '@/services/storage/syncQueueRepository'
 import type { DriveFile } from '@/types/google'
-import type { NoteConflict, NoteRevision, SyncQueueItem } from '@/types/note'
+import type { NoteConflict, NoteFormat, NoteRevision, SyncQueueItem } from '@/types/note'
 import { md5 } from '@/utils/md5'
 
 export const BACKOFF_BASE_MS = 5_000
@@ -72,6 +72,20 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
           if (orphan && item.id !== undefined) await database.syncQueue.delete(item.id)
         }
       })
+    },
+
+    /**
+     * Notes whose file is `.md` but that an earlier version recorded as plain
+     * text become Markdown. Local metadata only: content, dates, versions and
+     * queue stay as they are, so this never causes an upload. Returns how many
+     * changed (none, once done).
+     */
+    async recognizeMarkdown(accountId: string): Promise<number> {
+      return database.notes
+        .where('accountId')
+        .equals(accountId)
+        .and((note) => recognizeMarkdown(note) !== null)
+        .modify((note) => void Object.assign(note, recognizeMarkdown(note)))
     },
 
     /** Items of this account that may run now, oldest first. */
@@ -180,11 +194,12 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
       return rw(async () => {
         if (await database.notes.get(noteId)) return false
         const timestamp = now()
-        const title = titleFromFileName(remote.name)
+        const { title, format } = identifyFile(remote)
         await database.notes.add({
           id: noteId,
           title,
           content,
+          format,
           createdAt: Date.parse(remote.createdTime) || timestamp,
           updatedAt: Date.parse(remote.modifiedTime ?? '') || timestamp,
           deletedAt: null,
@@ -209,7 +224,7 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
     async applyRemote(
       noteId: string,
       expectedVersion: number,
-      next: { title: string; content: string },
+      next: { title: string; content: string; format?: NoteFormat },
       remote: DriveFile,
     ): Promise<boolean> {
       return rw(async () => {
@@ -219,6 +234,7 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
         await database.notes.update(noteId, {
           title: next.title,
           content: next.content,
+          ...(next.format ? { format: next.format } : {}),
           deletedAt: null,
           updatedAt: Date.parse(remote.modifiedTime ?? '') || now(),
           ...remoteBase(remote),
@@ -242,7 +258,7 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
     async mergeRemote(
       noteId: string,
       expectedVersion: number,
-      next: { title: string; content: string },
+      next: { title: string; content: string; format?: NoteFormat },
       remote: DriveFile,
       remoteContent: string | null,
     ): Promise<boolean> {
@@ -253,9 +269,10 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
         await database.notes.update(noteId, {
           title: next.title,
           content: next.content,
+          ...(next.format ? { format: next.format } : {}),
           ...remoteBase(remote),
           syncedContentHash: remoteContent !== null ? md5(remoteContent) : note.syncedContentHash,
-          syncedTitle: titleFromFileName(remote.name),
+          syncedTitle: identifyFile(remote, note).title,
           ...(changed ? { localVersion: note.localVersion + 1, updatedAt: now() } : {}),
           syncStatus: 'pending',
         })
@@ -274,6 +291,7 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
           accountId: note.accountId,
           title: note.title,
           content: note.content,
+          format: formatOf(note),
           source: 'local',
           reason: 'deleted-remotely',
         })
@@ -318,6 +336,7 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
           accountId: note.accountId,
           title: note.title,
           content: note.content,
+          format: formatOf(note),
           source: 'local',
           reason: 'conflict-detected',
         })
@@ -327,6 +346,7 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
             accountId: note.accountId,
             title: conflict.remoteTitle ?? note.title,
             content: conflict.remoteContent,
+            format: conflict.remoteName ? identifyFile({ name: conflict.remoteName }, note).format : formatOf(note),
             source: 'remote',
             reason: 'conflict-detected',
           })

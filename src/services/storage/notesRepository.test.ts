@@ -90,7 +90,7 @@ describe('updateContent', () => {
 
 describe('rename', () => {
   it('sanitizes, versions and enqueues', async () => {
-    const note = await repo.create()
+    const note = await repo.create({ format: 'text' })
     const result = await repo.rename(note.id, '  Lista: compras?.txt ')
     expect(result).toEqual({ ok: true, title: 'Lista compras' })
     expect(await repo.get(note.id)).toMatchObject({ title: 'Lista compras', localVersion: 2 })

@@ -38,11 +38,11 @@ Pré-requisitos:
 
 Para rodar em outros aparelhos da rede, use `npm run dev -- --host` e cadastre essa origem também. Fora de `localhost`, o Google exige HTTPS.
 
-1. **Primeira sincronização.** No perfil 1, crie duas notas sem conta. Conecte a conta A, marque só uma e confirme. No Drive de A, a pasta **DrivePad** deve ter um único `.txt`. A outra nota mostra o ícone "só neste dispositivo" e pode ser vinculada depois pelo menu da nota.
+1. **Primeira sincronização.** No perfil 1, crie duas notas sem conta. Conecte a conta A, marque só uma e confirme. No Drive de A, a pasta **DrivePad** deve ter um único `.md`. A outra nota mostra o ícone "só neste dispositivo" e pode ser vinculada depois pelo menu da nota.
 2. **Dois dispositivos.** No perfil 2, conecte a conta A. A nota aparece sozinha. Edite-a no perfil 2 e, em até ~1 minuto (ou com *Arquivo → Sincronizar agora*), o perfil 1 mostra o texto novo.
 3. **Conflito.** Desligue a rede do perfil 2 (DevTools → *Network → Offline*) e edite a mesma nota nos dois perfis. Religue a rede. O segundo a sincronizar mostra **Conflito detectado**. Teste "Manter as duas", "Combinar…" etc., e confira em *Arquivo → Versões guardadas…* que a versão descartada continua lá.
 4. **Exclusão offline.** Com o perfil 1 offline, exclua uma nota e religue a rede. O arquivo vai para a lixeira do Drive e a nota some do perfil 2 sem voltar.
-5. **Alterações feitas no Drive.** Pelo site do Drive, mande um `.txt` para a lixeira ou edite-o (por exemplo, abrindo com um editor de texto). O app aplica a mudança ou, se houver edição local, abre um conflito. Teste também mover ou renomear a pasta DrivePad (nada muda) e mandá-la para a lixeira: as notas são reenviadas para uma pasta nova.
+5. **Alterações feitas no Drive.** Pelo site do Drive, mande um arquivo para a lixeira ou edite-o (por exemplo, abrindo com um editor de texto). O app aplica a mudança ou, se houver edição local, abre um conflito. Teste também mover ou renomear a pasta DrivePad (nada muda) e mandá-la para a lixeira: as notas são reenviadas para uma pasta nova.
 6. **Autorização.** Recarregue a página: o indicador mostra **Reautorização necessária**, sem popup. Escreva algo e só então reautorize: o envio acontece. Para simular um token revogado, remova o acesso do app em <https://myaccount.google.com/permissions> e sincronize.
 7. **Troca de conta e isolamento.** No perfil 1, desconecte A e conecte B. As notas de A continuam no perfil, com o ícone "vinculada a outra conta", e **não** aparecem no Drive de B. Notas novas vão para B. Reconecte A: a mesma pasta é reutilizada e as pendências de A são enviadas.
 8. **Desconexão.** Ao desconectar, nada é apagado do Drive nem do dispositivo.

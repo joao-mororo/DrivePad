@@ -1,3 +1,6 @@
+/** How the content is interpreted. It is always stored as the plain source text. */
+export type NoteFormat = 'text' | 'markdown'
+
 export type SyncStatus = 'pending' | 'syncing' | 'synced' | 'error' | 'conflict'
 
 /**
@@ -24,6 +27,8 @@ export interface NoteRevision {
   accountId: string | null
   title: string
   content: string
+  /** Absent = plain text (copies made before Markdown support). */
+  format?: NoteFormat
   source: 'local' | 'remote'
   /**
    * `replaced-while-editing`: a version that arrived (sync, another tab) while
@@ -35,8 +40,11 @@ export interface NoteRevision {
 
 export interface Note {
   id: string
+  /** Without extension (see `toFileName`). */
   title: string
   content: string
+  /** Absent = plain text: notes from before Markdown support are never rewritten to add it. */
+  format?: NoteFormat
   createdAt: number
   updatedAt: number
   /** Tombstone: set when the note is deleted, so the deletion can propagate. */

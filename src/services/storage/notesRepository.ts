@@ -1,11 +1,13 @@
 import { db as defaultDb, type DrivePadDatabase } from '@/database/db'
 import {
+  DEFAULT_FORMAT,
   DEFAULT_TITLE,
+  formatOf,
   type TitleValidation,
   uniqueTitle,
   validateTitle,
 } from '@/features/notes/noteRules'
-import type { Note } from '@/types/note'
+import type { Note, NoteFormat } from '@/types/note'
 import { enqueue } from './syncQueueRepository'
 
 export type Clock = () => number
@@ -41,14 +43,18 @@ export function createNotesRepository(database: DrivePadDatabase, now: Clock = D
     activeTitles,
 
     /** `accountId`: the connected account the note is created under (null = local only). */
-    async create(input: { title?: string; content?: string; accountId?: string | null } = {}): Promise<Note> {
+    async create(
+      input: { title?: string; content?: string; accountId?: string | null; format?: NoteFormat } = {},
+    ): Promise<Note> {
       return rw(async () => {
         const timestamp = now()
-        const title = uniqueTitle(input.title ?? DEFAULT_TITLE, await activeTitles())
+        const format = input.format ?? DEFAULT_FORMAT
+        const title = uniqueTitle(input.title ?? DEFAULT_TITLE, await activeTitles(), format)
         const note: Note = {
           id: crypto.randomUUID(),
           title,
           content: input.content ?? '',
+          format,
           createdAt: timestamp,
           updatedAt: timestamp,
           deletedAt: null,
@@ -91,6 +97,7 @@ export function createNotesRepository(database: DrivePadDatabase, now: Clock = D
             accountId: note.accountId,
             title: note.title,
             content: note.content,
+            format: formatOf(note),
             source: 'remote',
             reason: 'replaced-while-editing',
             createdAt: timestamp,
@@ -114,7 +121,7 @@ export function createNotesRepository(database: DrivePadDatabase, now: Clock = D
         if (!note || note.deletedAt !== null) {
           return { ok: false, error: 'A anotação não existe mais.' } as const
         }
-        const result = validateTitle(rawTitle, await activeTitles(id))
+        const result = validateTitle(rawTitle, await activeTitles(id), undefined, formatOf(note))
         if (!result.ok || result.title === note.title) return result
         const timestamp = now()
         await database.notes.update(id, {
@@ -126,6 +133,16 @@ export function createNotesRepository(database: DrivePadDatabase, now: Clock = D
         await enqueue(database, id, 'upsert', timestamp)
         return result
       })
+    },
+
+    /**
+     * A new, independent Markdown note with the same text and account. The
+     * original is only read; nothing links the two (not even in Drive).
+     */
+    async duplicate(id: string): Promise<Note | null> {
+      const source = await database.notes.get(id)
+      if (!source || source.deletedAt !== null) return null
+      return this.create({ title: `${source.title} (cópia)`, content: source.content, accountId: source.accountId })
     },
 
     /** Logical deletion (tombstone). The content is kept until the deletion is synced. */
@@ -150,7 +167,7 @@ export function createNotesRepository(database: DrivePadDatabase, now: Clock = D
         const note = await database.notes.get(id)
         if (!note || note.deletedAt === null) return null
         const timestamp = now()
-        const title = uniqueTitle(note.title, await activeTitles(id))
+        const title = uniqueTitle(note.title, await activeTitles(id), formatOf(note))
         const changes = {
           title,
           deletedAt: null,

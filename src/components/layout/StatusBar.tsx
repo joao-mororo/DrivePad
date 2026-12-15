@@ -1,10 +1,5 @@
+import type { CaretInfo } from '@/editor/surface'
 import { DEFAULT_SETTINGS } from '@/types/settings'
-
-export interface CaretInfo {
-  line: number
-  column: number
-  length: number
-}
 
 const nf = new Intl.NumberFormat('pt-BR')
 

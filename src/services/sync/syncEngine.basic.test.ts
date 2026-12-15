@@ -25,7 +25,7 @@ afterEach(async () => {
 describe('first sync', () => {
   it('uploads linked notes as .txt files in the account folder and records the base', async () => {
     const laptop = await device()
-    const note = await laptop.notes.create({ title: 'Compras', content: 'pão\nleite', accountId: 'alice' })
+    const note = await laptop.notes.create({ title: 'Compras', content: 'pão\nleite', accountId: 'alice', format: 'text' })
 
     const result = await laptop.sync()
     expect(result).toMatchObject({ status: 'ok', uploaded: 1, conflicts: 0 })
@@ -69,7 +69,7 @@ describe('two devices', () => {
   it('propagates creation, edits and renames both ways', async () => {
     const laptop = await device()
     const phone = await device()
-    const note = await laptop.notes.create({ title: 'Ideias', content: 'v1', accountId: 'alice' })
+    const note = await laptop.notes.create({ title: 'Ideias', content: 'v1', accountId: 'alice', format: 'text' })
     await laptop.sync()
 
     expect(await phone.sync()).toMatchObject({ downloaded: 1 })

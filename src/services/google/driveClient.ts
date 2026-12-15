@@ -20,6 +20,8 @@ const DRIVE_UPLOAD = 'https://www.googleapis.com/upload/drive/v3'
 const FILE_FIELDS = 'id,name,mimeType,createdTime,modifiedTime,trashed,parents,md5Checksum,version,appProperties'
 
 export interface NoteFileChanges {
+  /** Sent with Markdown content; plain-text files keep the type they have. */
+  mimeType?: string
   name?: string
   content?: string
   trashed?: boolean
@@ -47,7 +49,7 @@ export interface DriveApi {
   listFolderFiles(folderId: string): Promise<DriveFile[]>
   /** The file of a note in the folder, if one exists (any trashed state). */
   findNoteFile(folderId: string, noteId: string): Promise<DriveFile | null>
-  createNoteFile(folderId: string, note: { noteId: string; name: string; content: string }): Promise<DriveFile>
+  createNoteFile(folderId: string, note: { noteId: string; name: string; content: string; mimeType?: string }): Promise<DriveFile>
   updateNoteFile(fileId: string, changes: NoteFileChanges): Promise<DriveFile>
   downloadContent(fileId: string): Promise<string>
   /** Moves a file between two DrivePad folders (duplicate-folder cleanup). */
@@ -74,12 +76,12 @@ export const noteFileQuery = (folderId: string, noteId: string) =>
   `'${assertDriveId(folderId)}' in parents and appProperties has { key='${NOTE_ID_KEY}' and value='${assertNoteId(noteId)}' }`
 
 /** multipart/related body: JSON metadata + UTF-8 text content. */
-function multipart(metadata: object, content: string): { body: Blob; contentType: string } {
+function multipart(metadata: { mimeType?: string; [key: string]: unknown }, content: string): { body: Blob; contentType: string } {
   const boundary = `drivepad-${crypto.randomUUID()}`
   const body = new Blob([
     `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n`,
     JSON.stringify(metadata),
-    `\r\n--${boundary}\r\nContent-Type: ${NOTE_MIME_TYPE}; charset=UTF-8\r\n\r\n`,
+    `\r\n--${boundary}\r\nContent-Type: ${metadata.mimeType ?? NOTE_MIME_TYPE}; charset=UTF-8\r\n\r\n`,
     content,
     `\r\n--${boundary}--`,
   ])
@@ -242,11 +244,11 @@ export function createDriveClient({ getAccessToken, onTokenRejected, fetch: fetc
       return files.find((f) => !f.trashed) ?? files[0] ?? null
     },
 
-    createNoteFile(folderId, { noteId, name, content }) {
+    createNoteFile(folderId, { noteId, name, content, mimeType = NOTE_MIME_TYPE }) {
       const { body, contentType } = multipart(
         {
           name,
-          mimeType: NOTE_MIME_TYPE,
+          mimeType,
           parents: [assertDriveId(folderId)],
           appProperties: { [NOTE_ID_KEY]: assertNoteId(noteId) },
         },

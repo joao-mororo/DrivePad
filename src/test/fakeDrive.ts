@@ -203,13 +203,13 @@ export class FakeDrive {
           const file = matches.find((f) => !f.trashed) ?? matches[0]
           return file ? publicView(file) : null
         }),
-      createNoteFile: (folderId, { noteId, name, content }) =>
+      createNoteFile: (folderId, { noteId, name, content, mimeType = NOTE_MIME_TYPE }) =>
         call('createNoteFile', [folderId, noteId, name], (user) => {
           mustSee(user, folderId)
           return publicView(
             this.store({
               name,
-              mimeType: NOTE_MIME_TYPE,
+              mimeType,
               parents: [folderId],
               appProperties: { [NOTE_ID_KEY]: noteId },
               ownerId: user.permissionId,

@@ -1,6 +1,13 @@
 export type ThemePreference = 'light' | 'dark' | 'system'
 
+/**
+ * How Markdown notes are edited: `markdown` shows the source, `visual` shows it
+ * formatted in place. Only a way of looking at the text: the stored content is the same.
+ */
+export type EditorMode = 'markdown' | 'visual'
+
 export interface Preferences {
+  editorMode: EditorMode
   wordWrap: boolean
   /** Editor font size in px. */
   fontSize: number
@@ -22,6 +29,7 @@ export const DEFAULT_SETTINGS: Settings = {
   id: 'app',
   theme: 'system',
   preferences: {
+    editorMode: 'visual',
     wordWrap: true,
     fontSize: 15,
     showStatusBar: true,

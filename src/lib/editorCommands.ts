@@ -1,63 +1,30 @@
-/**
- * Editing commands for the native textarea that keep its undo history.
- * `document.execCommand` is deprecated but still the only way to drive the
- * browser's own undo stack (see docs/ARCHITECTURE.md §6).
- */
+import type { EditorSurface } from '@/editor/surface'
 
-function focused(textarea: HTMLTextAreaElement | null): textarea is HTMLTextAreaElement {
-  if (!textarea) return false
-  textarea.focus()
-  return true
+/** Clipboard commands of the Edit menu. They always carry the document's source text. */
+const selected = (surface: EditorSurface) => {
+  const { start, end } = surface.getSelection()
+  return surface.getText().slice(start, end)
 }
 
-export function undo(textarea: HTMLTextAreaElement | null) {
-  if (focused(textarea)) document.execCommand('undo')
+export async function cut(surface: EditorSurface | null) {
+  if (!surface) return
+  surface.focus()
+  const text = selected(surface)
+  if (!text) return
+  await navigator.clipboard.writeText(text)
+  surface.insertText('')
 }
 
-export function redo(textarea: HTMLTextAreaElement | null) {
-  if (focused(textarea)) document.execCommand('redo')
+export async function copy(surface: EditorSurface | null) {
+  if (!surface) return
+  surface.focus()
+  const text = selected(surface)
+  if (text) await navigator.clipboard.writeText(text)
 }
 
-export function selectAll(textarea: HTMLTextAreaElement | null) {
-  if (focused(textarea)) textarea.select()
-}
-
-/** Inserts text at the caret as if typed (undoable, fires `input`). */
-export function insertText(textarea: HTMLTextAreaElement | null, text: string) {
-  if (!focused(textarea)) return
-  if (!document.execCommand('insertText', false, text)) {
-    textarea.setRangeText(text, textarea.selectionStart, textarea.selectionEnd, 'end')
-    textarea.dispatchEvent(new Event('input', { bubbles: true }))
-  }
-}
-
-export async function cut(textarea: HTMLTextAreaElement | null) {
-  if (!focused(textarea)) return
-  const selected = textarea.value.slice(textarea.selectionStart, textarea.selectionEnd)
-  if (!selected) return
-  await navigator.clipboard.writeText(selected)
-  insertText(textarea, '')
-}
-
-export async function copy(textarea: HTMLTextAreaElement | null) {
-  if (!focused(textarea)) return
-  const selected = textarea.value.slice(textarea.selectionStart, textarea.selectionEnd)
-  if (selected) await navigator.clipboard.writeText(selected)
-}
-
-export async function paste(textarea: HTMLTextAreaElement | null) {
-  if (!focused(textarea)) return
+export async function paste(surface: EditorSurface | null) {
+  if (!surface) return
+  surface.focus()
   const text = await navigator.clipboard.readText()
-  if (text) insertText(textarea, text)
-}
-
-/** Selects a range and scrolls it into view without leaving focus on the textarea. */
-export function revealRange(textarea: HTMLTextAreaElement, start: number, end: number) {
-  const active = document.activeElement as HTMLElement | null
-  textarea.focus({ preventScroll: true })
-  textarea.setSelectionRange(start, end)
-  // Re-focusing after a selection change makes browsers scroll the caret into view.
-  textarea.blur()
-  textarea.focus()
-  if (active && active !== textarea) active.focus({ preventScroll: true })
+  if (text) surface.insertText(text)
 }

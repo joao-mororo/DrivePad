@@ -16,6 +16,7 @@ import {
   MenubarTrigger,
 } from '@/components/ui/menubar'
 import { useGoogleAccount } from '@/features/authentication/useGoogleAccount'
+import { extensionOf } from '@/features/notes/noteRules'
 import { useSettings } from '@/features/settings/useSettings'
 import { useSyncScheduler } from '@/features/sync/useSync'
 import { syncScheduler } from '@/services/sync'
@@ -32,8 +33,8 @@ export function AppMenu() {
   const ws = useWorkspace()
   const { settings } = useSettings()
   const { preference, setTheme } = useTheme()
-  const { wordWrap, showStatusBar, fontSize } = settings.preferences
-  const textarea = () => ws.editorRef.current?.textarea ?? null
+  const { editorMode, wordWrap, showStatusBar, fontSize } = settings.preferences
+  const surface = () => ws.editorRef.current?.surface ?? null
   const hasNote = ws.activeNote !== null
   const { state: account } = useGoogleAccount()
   const sync = useSyncScheduler()
@@ -54,7 +55,7 @@ export function AppMenu() {
             Salvar <MenubarShortcut>{shortcut('Mod', 'S')}</MenubarShortcut>
           </MenubarItem>
           <MenubarItem disabled={!hasNote} onSelect={() => void ws.downloadActive()}>
-            Baixar como .txt
+            Baixar {ws.activeNote ? extensionOf(ws.activeNote) || 'arquivo' : ''}
           </MenubarItem>
           <MenubarSeparator />
           <MenubarItem
@@ -62,6 +63,9 @@ export function AppMenu() {
             onSelect={() => ws.activeNote && ws.setDialog({ type: 'rename', noteId: ws.activeNote.id })}
           >
             Renomear <MenubarShortcut>F2</MenubarShortcut>
+          </MenubarItem>
+          <MenubarItem disabled={!hasNote} onSelect={() => ws.activeNote && void ws.duplicateNote(ws.activeNote.id)}>
+            Duplicar
           </MenubarItem>
           <MenubarItem
             variant="destructive"
@@ -101,20 +105,20 @@ export function AppMenu() {
       <MenubarMenu>
         <MenubarTrigger className="font-normal">Editar</MenubarTrigger>
         <MenubarContent>
-          <MenubarItem onSelect={() => editor.undo(textarea())}>
+          <MenubarItem onSelect={() => surface()?.undo()}>
             Desfazer <MenubarShortcut>{shortcut('Mod', 'Z')}</MenubarShortcut>
           </MenubarItem>
-          <MenubarItem onSelect={() => editor.redo(textarea())}>
+          <MenubarItem onSelect={() => surface()?.redo()}>
             Refazer <MenubarShortcut>{shortcut('Mod', 'Y')}</MenubarShortcut>
           </MenubarItem>
           <MenubarSeparator />
-          <MenubarItem onSelect={() => void editor.cut(textarea())}>
+          <MenubarItem onSelect={() => void editor.cut(surface())}>
             Recortar <MenubarShortcut>{shortcut('Mod', 'X')}</MenubarShortcut>
           </MenubarItem>
-          <MenubarItem onSelect={() => void editor.copy(textarea())}>
+          <MenubarItem onSelect={() => void editor.copy(surface())}>
             Copiar <MenubarShortcut>{shortcut('Mod', 'C')}</MenubarShortcut>
           </MenubarItem>
-          <MenubarItem onSelect={() => void editor.paste(textarea())}>
+          <MenubarItem onSelect={() => void editor.paste(surface())}>
             Colar <MenubarShortcut>{shortcut('Mod', 'V')}</MenubarShortcut>
           </MenubarItem>
           <MenubarSeparator />
@@ -122,10 +126,10 @@ export function AppMenu() {
             Localizar <MenubarShortcut>{shortcut('Mod', 'F')}</MenubarShortcut>
           </MenubarItem>
           <MenubarSeparator />
-          <MenubarItem onSelect={() => editor.selectAll(textarea())}>
+          <MenubarItem onSelect={() => surface()?.selectAll()}>
             Selecionar tudo <MenubarShortcut>{shortcut('Mod', 'A')}</MenubarShortcut>
           </MenubarItem>
-          <MenubarItem onSelect={() => editor.insertText(textarea(), notepadTimestamp(new Date()))}>
+          <MenubarItem onSelect={() => surface()?.insertText(notepadTimestamp(new Date()))}>
             Hora/Data <MenubarShortcut>F5</MenubarShortcut>
           </MenubarItem>
         </MenubarContent>
@@ -142,6 +146,12 @@ export function AppMenu() {
             onCheckedChange={(v) => void settingsRepository.updatePreferences({ showStatusBar: v })}
           >
             Barra de status
+          </MenubarCheckboxItem>
+          <MenubarCheckboxItem
+            checked={editorMode === 'visual'}
+            onCheckedChange={(v) => void settingsRepository.updatePreferences({ editorMode: v ? 'visual' : 'markdown' })}
+          >
+            Formatação visual
           </MenubarCheckboxItem>
           <MenubarCheckboxItem
             checked={wordWrap}

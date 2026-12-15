@@ -10,7 +10,7 @@ let phone: Device
 
 /** A note created on the laptop and already present on both devices. */
 async function sharedNote(content = 'base') {
-  const note = await laptop.notes.create({ title: 'Plano', content, accountId: 'alice' })
+  const note = await laptop.notes.create({ title: 'Plano', content, accountId: 'alice', format: 'text' })
   await laptop.sync()
   await phone.sync()
   return note
