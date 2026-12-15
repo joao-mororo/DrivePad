@@ -7,6 +7,7 @@ import {
   NOTE_MIME_TYPE,
 } from '@/services/google/driveClient'
 import { AuthRequiredError, DriveApiError } from '@/services/google/driveErrors'
+import type { AuthorizeOptions } from '@/services/google/googleAuth'
 import type { DriveFile, DriveUser } from '@/types/google'
 import { md5 } from '@/utils/md5'
 
@@ -20,6 +21,7 @@ interface StoredFile extends DriveFile {
 
 type Method = keyof DriveApi
 
+/** A `#n` suffix tells apart successive tokens of the same user. */
 export const tokenFor = (user: DriveUser) => `token:${user.permissionId}`
 
 /**
@@ -118,12 +120,15 @@ export class FakeDrive {
     this.mustGet(fileId).parents = [newParent]
   }
 
+  /** Who a token belongs to (for accountService's `identify`). */
+  identify = (token: string) => this.client(async () => token).getUser()
+
   /** A Drive client acting as whoever owns the token returned by `getAccessToken`. */
   client(getAccessToken: () => Promise<string>): DriveApi {
     const call = async <T>(method: Method, args: unknown[], fn: (user: DriveUser) => T): Promise<T> => {
       const token = await getAccessToken()
       await new Promise((resolve) => setTimeout(resolve, 0))
-      const user = [...this.users.values()].find((u) => tokenFor(u) === token)
+      const user = [...this.users.values()].find((u) => tokenFor(u) === token.split('#')[0])
       if (!user) throw new DriveApiError('auth', 401, 'Invalid Credentials', 'authError')
       this.calls.push({ userId: user.permissionId, method, args })
       await this.onCall?.(method)
@@ -268,14 +273,16 @@ export function fakeAuth(initialUser: DriveUser | null = null) {
     nextUser: null as DriveUser | null,
     cancelNext: null as Error | null,
     authorizeCalls: [] as { loginHint?: string; selectAccount?: boolean }[],
-    async authorize(options: { loginHint?: string; selectAccount?: boolean } = {}) {
+    async authorize({ verify, ...options }: AuthorizeOptions = {}) {
       auth.authorizeCalls.push(options)
       if (auth.cancelNext) {
         const error = auth.cancelNext
         auth.cancelNext = null
         throw error
       }
-      current = auth.nextUser ?? current
+      const next = auth.nextUser ?? current
+      if (next) await verify?.(tokenFor(next))
+      current = next
     },
     async getAccessToken() {
       if (!current) throw new AuthRequiredError()
@@ -287,6 +294,8 @@ export function fakeAuth(initialUser: DriveUser | null = null) {
       current = null
       return { stale: false as const, cause: kind === 'scope' ? ('scope' as const) : ('rejected' as const) }
     },
+    session: () => null,
+    subscribe: () => () => {},
     forget() {
       current = null
     },

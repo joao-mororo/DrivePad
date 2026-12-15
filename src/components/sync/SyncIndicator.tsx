@@ -2,11 +2,14 @@ import { CircleAlert, CloudCheck, CloudOff, CloudUpload, HardDrive, KeyRound, Lo
 import type { ReactNode } from 'react'
 import { useWorkspace, type SaveState } from '@/app/providers/WorkspaceProvider'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { useGoogleAccount } from '@/features/authentication/useGoogleAccount'
+import { renewGoogleSession } from '@/features/authentication/renewSession'
+import { sessionNoticeFor } from '@/features/authentication/sessionNotice'
+import { useGoogleAccount, useSessionPhase } from '@/features/authentication/useGoogleAccount'
 import { useAccountSyncSummary, useSyncScheduler, type AccountSyncSummary } from '@/features/sync/useSync'
 import { useOnlineStatus } from '@/hooks/useOnlineStatus'
 import { cn } from '@/lib/utils'
 import type { AccountState } from '@/services/google/accountService'
+import type { SessionPhase } from '@/services/google/sessionMonitor'
 import type { SyncSchedulerState } from '@/services/sync/syncScheduler'
 import { formatRelative } from '@/utils/date'
 
@@ -15,14 +18,15 @@ interface Indicator {
   label: string
   detail: string
   tone?: 'error' | 'warning'
-  /** What clicking the indicator opens. */
-  action?: 'conflict' | 'settings'
+  /** What clicking the indicator does. */
+  action?: 'conflict' | 'settings' | 'renew'
 }
 
 interface Inputs {
   saveState: SaveState
   online: boolean
   account: AccountState
+  phase: SessionPhase
   sync: SyncSchedulerState
   summary: AccountSyncSummary | undefined
 }
@@ -32,7 +36,7 @@ interface Inputs {
  * the connected account. Only real states are shown: "Sincronizado" means
  * the last run finished and nothing is waiting to be sent.
  */
-function describe({ saveState, online, account, sync, summary }: Inputs): Indicator {
+function describe({ saveState, online, account, phase, sync, summary }: Inputs): Indicator {
   if (saveState === 'error') {
     return {
       icon: <CircleAlert />,
@@ -45,6 +49,13 @@ function describe({ saveState, online, account, sync, summary }: Inputs): Indica
     return { icon: <LoaderCircle className="animate-spin" />, label: 'Salvando…', detail: 'Gravando as alterações neste dispositivo.' }
   }
 
+  if (account.status === 'connecting' && account.account) {
+    return {
+      icon: <LoaderCircle className="animate-spin" />,
+      label: 'Aguardando o Google…',
+      detail: 'Conclua na janela do Google. Tudo continua salvo neste dispositivo.',
+    }
+  }
   if (!('account' in account) || account.status === 'connecting') {
     return online
       ? { icon: <HardDrive />, label: 'Salvo localmente', detail: 'Tudo salvo neste dispositivo. Nenhuma conta Google conectada.' }
@@ -65,10 +76,12 @@ function describe({ saveState, online, account, sync, summary }: Inputs): Indica
   if (account.status === 'needs-auth') {
     return {
       icon: <KeyRound />,
-      label: 'Reautorização necessária',
-      detail: `A autorização do Google para ${account.account.email} expirou. Tudo continua salvo neste dispositivo. Clique para reautorizar.`,
+      label: sessionNoticeFor(account, phase) === 'paused' ? 'Sincronização pausada' : 'Reautorização necessária',
+      detail: `A conexão com o Google (${account.account.email}) precisa ser renovada. ${
+        pending > 0 ? `${pending} ${pending === 1 ? 'anotação será enviada' : 'anotações serão enviadas'} depois disso. ` : ''
+      }Tudo continua salvo neste dispositivo. Clique para renovar.`,
       tone: 'warning',
-      action: 'settings',
+      action: 'renew',
     }
   }
   if (account.status === 'error') {
@@ -96,6 +109,15 @@ function describe({ saveState, online, account, sync, summary }: Inputs): Indica
       action: 'settings',
     }
   }
+  if (sessionNoticeFor(account, phase) === 'expiring') {
+    return {
+      icon: <KeyRound />,
+      label: 'Conexão expira em breve',
+      detail: 'A sincronização ainda funciona, mas vai parar em poucos minutos. Clique para renovar a conexão com o Google.',
+      tone: 'warning',
+      action: 'renew',
+    }
+  }
   if (pending > 0 || sync.lastSuccessAt === null) {
     return {
       icon: <CloudUpload />,
@@ -114,9 +136,10 @@ export function SyncIndicator() {
   const { saveState, setDialog } = useWorkspace()
   const online = useOnlineStatus()
   const { state: account } = useGoogleAccount()
+  const phase = useSessionPhase()
   const sync = useSyncScheduler()
   const summary = useAccountSyncSummary('account' in account && account.account ? account.account.accountId : null)
-  const indicator = describe({ saveState, online, account, sync, summary })
+  const indicator = describe({ saveState, online, account, phase, sync, summary })
 
   const className = cn(
     'flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-3.5',
@@ -139,7 +162,10 @@ export function SyncIndicator() {
           <button
             type="button"
             className={className}
-            onClick={() => setDialog(indicator.action === 'conflict' ? { type: 'conflict' } : { type: 'settings' })}
+            onClick={() => {
+              if (indicator.action === 'renew') void renewGoogleSession()
+              else setDialog(indicator.action === 'conflict' ? { type: 'conflict' } : { type: 'settings' })
+            }}
           >
             {content}
           </button>

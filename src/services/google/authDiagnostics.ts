@@ -9,7 +9,8 @@ import type { AuthLossReason } from './driveErrors'
  * Read it from the console with `drivepadAuthDiagnostics()`.
  */
 
-export type NeedsAuthSource = 'startup' | 'sync' | 'folder-setup'
+/** `expiry-check`: noticed by the session monitor at the moment the token ran out. */
+export type NeedsAuthSource = 'startup' | 'sync' | 'folder-setup' | 'expiry-check'
 
 /** The best guess, from the facts below, of why the token was lost. */
 export type NeedsAuthVerdict =

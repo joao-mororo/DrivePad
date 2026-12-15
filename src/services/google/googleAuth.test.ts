@@ -1,38 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fakeGis } from '@/test/fakeGis'
 import type { AuthRejection, TokenTiming } from './authDiagnostics'
 import { AuthRequiredError, type AuthLossReason } from './driveErrors'
 import { AuthCancelledError, createGoogleAuth, DRIVE_SCOPE, EXPIRY_MARGIN_MS } from './googleAuth'
-
-type Config = Parameters<NonNullable<Window['google']>['accounts']['oauth2']['initTokenClient']>[0]
-type TokenResponse = Parameters<Config['callback']>[0]
-
-/** Fake Google Identity Services token client. */
-function fakeGis() {
-  const popups: { config: Config; overrides: { prompt?: string; login_hint?: string } | undefined }[] = []
-  const oauth2 = {
-    initTokenClient(config: Config) {
-      return {
-        requestAccessToken(overrides?: { prompt?: string; login_hint?: string }) {
-          popups.push({ config, overrides })
-        },
-      }
-    },
-    hasGrantedAllScopes: (response: TokenResponse, ...scopes: string[]) =>
-      scopes.every((s) => (response.scope ?? '').split(' ').includes(s)),
-    revoke: (_token: string, done?: () => void) => done?.(),
-  }
-  return {
-    oauth2,
-    popups,
-    /** Google answers the latest popup. */
-    grant(accessToken: string, expiresIn: number | string | undefined = 3599, scope = DRIVE_SCOPE) {
-      popups.at(-1)!.config.callback({ access_token: accessToken, expires_in: expiresIn, scope })
-    },
-    close(type: 'popup_closed' | 'popup_failed_to_open' = 'popup_closed') {
-      popups.at(-1)!.config.error_callback?.({ type })
-    },
-  }
-}
 
 let clock: number
 let gis: ReturnType<typeof fakeGis>
@@ -257,6 +227,44 @@ describe('authorization popup', () => {
     await vi.waitFor(() => expect(gis.popups).toHaveLength(1))
     gis.popups[0].config.callback({ error: 'access_denied' })
     await expect(attempt).rejects.toBeInstanceOf(AuthCancelledError)
+    expect(auth.hasValidToken()).toBe(false)
+  })
+})
+
+describe('replacing a token that still works', () => {
+  it('the current token stays in use until the new one is verified', async () => {
+    const auth = setup()
+    await signIn(auth, 'tok-1')
+    let release!: () => void
+    const verify = vi.fn(() => new Promise<void>((resolve) => (release = resolve)))
+    const renewal = auth.authorize({ verify })
+    await vi.waitFor(() => expect(gis.popups).toHaveLength(2))
+    gis.grant('tok-2')
+    await vi.waitFor(() => expect(verify).toHaveBeenCalledWith('tok-2'))
+    expect(await auth.getAccessToken()).toBe('tok-1')
+    release()
+    await renewal
+    expect(await auth.getAccessToken()).toBe('tok-2')
+  })
+
+  it.each(['popup_closed', 'popup_failed_to_open'] as const)('%s keeps the current token', async (type) => {
+    const auth = setup()
+    await signIn(auth, 'tok-1')
+    const renewal = auth.authorize()
+    await vi.waitFor(() => expect(gis.popups).toHaveLength(2))
+    gis.close(type)
+    await expect(renewal).rejects.toBeInstanceOf(AuthCancelledError)
+    expect(await auth.getAccessToken()).toBe('tok-1')
+  })
+
+  it('a sign-out during the authorization wins: the late token is not kept', async () => {
+    const auth = setup()
+    await signIn(auth, 'tok-1')
+    const renewal = auth.authorize()
+    await vi.waitFor(() => expect(gis.popups).toHaveLength(2))
+    auth.forget()
+    gis.grant('tok-2')
+    await expect(renewal).rejects.toBeInstanceOf(AuthCancelledError)
     expect(auth.hasValidToken()).toBe(false)
   })
 })

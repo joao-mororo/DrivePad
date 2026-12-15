@@ -53,15 +53,35 @@ export type RejectionOutcome =
   /** A newer token was obtained meanwhile: the request can be retried with it. */
   | { stale: true }
 
+export interface AuthorizeOptions {
+  loginHint?: string
+  selectAccount?: boolean
+  /**
+   * Checks the new token before it replaces the current one (e.g. that it
+   * belongs to the same account). If it rejects, the current token stays in use.
+   */
+  verify?: (accessToken: string) => Promise<void>
+}
+
+/** Timing of the current token (never its value). */
+export interface TokenSession {
+  obtainedAt: number
+  /** From this moment on the token is no longer handed out (expiry minus the margin). */
+  usableUntil: number
+}
+
 export interface GoogleAuth {
   /**
    * Opens Google's authorization popup. Must be called from a user gesture.
    * A call made while another is still open joins it (no second popup).
    */
-  authorize(options?: { loginHint?: string; selectAccount?: boolean }): Promise<void>
+  authorize(options?: AuthorizeOptions): Promise<void>
   /** A valid access token, or AuthRequiredError (with the reason): tokens are never renewed without the user. */
   getAccessToken(): Promise<string>
   hasValidToken(): boolean
+  session(): TokenSession | null
+  /** Notified when a token is obtained or dropped. */
+  subscribe(listener: () => void): () => void
   /**
    * The Drive API answered 401 (`auth`) or "insufficient scope" (`scope`) for
    * `token`. Decides why, from the local token state, and drops the token so
@@ -103,6 +123,10 @@ export function createGoogleAuth(clientId: string, options: GoogleAuthOptions = 
   /** Why the last token was lost: reported by getAccessToken until a new one is obtained. */
   let lostReason: AuthLossReason = 'no-token'
   let pending: Promise<void> | null = null
+  /** Bumped by sign-out: an authorization started before it must not bring a token back. */
+  let generation = 0
+  const listeners = new Set<() => void>()
+  const notify = () => listeners.forEach((l) => l())
 
   const usable = () => token !== null && token.expiresAt - EXPIRY_MARGIN_MS > now()
 
@@ -110,9 +134,11 @@ export function createGoogleAuth(clientId: string, options: GoogleAuthOptions = 
     if (token) diagnostics?.tokenCleared()
     token = null
     lostReason = reason
+    notify()
   }
 
-  async function requestToken(loginHint: string | undefined, selectAccount: boolean | undefined) {
+  async function requestToken({ loginHint, selectAccount, verify }: AuthorizeOptions) {
+    const startedIn = generation
     const oauth2 = await loadGis()
     const issued = await new Promise<NonNullable<typeof token>>((resolve, reject) => {
       let settled = false
@@ -161,13 +187,20 @@ export function createGoogleAuth(clientId: string, options: GoogleAuthOptions = 
         finish(() => reject(error))
       }
     })
+    const assertCurrent = () => {
+      if (generation !== startedIn) throw new AuthCancelledError('A conta foi desconectada durante a autorização.')
+    }
+    assertCurrent()
+    await verify?.(issued.value)
+    assertCurrent()
     token = issued
+    notify()
     diagnostics?.tokenIssued({ obtainedAt: issued.obtainedAt, expiresInSec: issued.expiresInSec })
   }
 
   return {
-    authorize({ loginHint, selectAccount } = {}) {
-      pending ??= requestToken(loginHint, selectAccount).finally(() => {
+    authorize(request = {}) {
+      pending ??= requestToken(request).finally(() => {
         pending = null
       })
       return pending
@@ -180,6 +213,13 @@ export function createGoogleAuth(clientId: string, options: GoogleAuthOptions = 
     },
 
     hasValidToken: usable,
+
+    session: () => token && { obtainedAt: token.obtainedAt, usableUntil: token.expiresAt - EXPIRY_MARGIN_MS },
+
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
 
     reportRejected(rejected, kind, info) {
       let outcome: RejectionOutcome
@@ -199,11 +239,13 @@ export function createGoogleAuth(clientId: string, options: GoogleAuthOptions = 
     },
 
     forget() {
+      generation++
       drop('no-token')
     },
 
     async signOut() {
       const current = token
+      generation++
       drop('no-token')
       const oauth2 = typeof window !== 'undefined' ? window.google?.accounts?.oauth2 : undefined
       if (current && oauth2) {

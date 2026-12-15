@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { ExternalLink, LoaderCircle } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
-import { useGoogleAccount } from '@/features/authentication/useGoogleAccount'
+import { renewGoogleSession } from '@/features/authentication/renewSession'
+import { useGoogleAccount, useSessionPhase } from '@/features/authentication/useGoogleAccount'
 import { useSyncScheduler } from '@/features/sync/useSync'
 import { useOnlineStatus } from '@/hooks/useOnlineStatus'
 import { syncScheduler } from '@/services/sync'
@@ -30,6 +31,7 @@ function AccountLine({ account }: { account: DriveAccount }) {
 
 export function GoogleAccountSection() {
   const { state, actions } = useGoogleAccount()
+  const expiring = useSessionPhase() === 'expiring'
   const online = useOnlineStatus()
   const sync = useSyncScheduler()
   const [busy, setBusy] = useState(false)
@@ -78,9 +80,16 @@ export function GoogleAccountSection() {
         <>
           <div className="flex items-center justify-between gap-4">
             <AccountLine account={state.account} />
-            <Button size="sm" variant="outline" disabled={working} onClick={() => void run(actions.disconnect)}>
-              Desconectar
-            </Button>
+            <div className="flex shrink-0 gap-1.5">
+              {expiring && (
+                <Button size="sm" disabled={working || !online} onClick={() => void run(renewGoogleSession)}>
+                  Renovar
+                </Button>
+              )}
+              <Button size="sm" variant="outline" disabled={working} onClick={() => void run(actions.disconnect)}>
+                Desconectar
+              </Button>
+            </div>
           </div>
           <a
             href={`https://drive.google.com/drive/folders/${encodeURIComponent(state.folder.folderId)}`}
@@ -110,7 +119,7 @@ export function GoogleAccountSection() {
         <div className="flex items-center justify-between gap-4">
           <AccountLine account={state.account} />
           <div className="flex shrink-0 gap-1.5">
-            <Button size="sm" disabled={working || !online} onClick={() => void run(actions.reauthorize)}>
+            <Button size="sm" disabled={working || !online} onClick={() => void run(renewGoogleSession)}>
               Reautorizar
             </Button>
             <Button size="sm" variant="ghost" disabled={working} onClick={() => void run(actions.disconnect)}>

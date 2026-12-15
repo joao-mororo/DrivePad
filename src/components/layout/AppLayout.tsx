@@ -7,6 +7,7 @@ import { AppUpdatePrompt } from '@/components/pwa/AppUpdatePrompt'
 import { InstallDialog } from '@/components/pwa/InstallDialog'
 import { SettingsDialog } from '@/components/settings/SettingsDialog'
 import { ConflictDialog } from '@/components/sync/ConflictDialog'
+import { GoogleSessionPrompt } from '@/components/sync/GoogleSessionPrompt'
 import { LinkNotesDialog } from '@/components/sync/LinkNotesDialog'
 import { RevisionsDialog } from '@/components/sync/RevisionsDialog'
 import { useKeyboardShortcuts } from '@/hooks/useKeyboardShortcuts'
@@ -31,6 +32,7 @@ export function AppLayout() {
       <LinkNotesDialog />
       <InstallDialog />
       <AppUpdatePrompt />
+      <GoogleSessionPrompt />
     </div>
   )
 }

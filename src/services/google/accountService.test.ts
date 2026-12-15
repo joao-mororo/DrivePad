@@ -18,7 +18,7 @@ function setup() {
   const auth = fakeAuth()
   const service = createAccountService({
     auth,
-    drive: drive.client(() => auth.getAccessToken()),
+    drive: drive.client(() => auth.getAccessToken()), identify: drive.identify,
     accounts,
     withLock: memoryLock,
   })
@@ -136,7 +136,7 @@ it('a 401 during folder setup asks for re-authorization instead of failing', asy
 
 describe('without a configured client ID', () => {
   it('stays local-only', async () => {
-    const service = createAccountService({ auth: null, drive: drive.client(async () => ''), accounts, withLock: memoryLock })
+    const service = createAccountService({ auth: null, drive: drive.client(async () => ''), identify: drive.identify, accounts, withLock: memoryLock })
     await service.init()
     expect(service.getState()).toEqual({ status: 'unconfigured' })
     expect(await service.connect()).toMatchObject({ ok: false })
@@ -166,7 +166,7 @@ describe('authorization loss and recovery', () => {
     const forget = vi.spyOn(auth, 'forget')
     const service = createAccountService({
       auth,
-      drive: drive.client(() => auth.getAccessToken()),
+      drive: drive.client(() => auth.getAccessToken()), identify: drive.identify,
       accounts,
       withLock: memoryLock,
       diagnostics,
@@ -181,7 +181,7 @@ describe('authorization loss and recovery', () => {
     const gate = new Promise<void>((resolve) => (release = resolve))
     const slowAccounts = { ...accounts, getConnected: async () => (await gate, accounts.getConnected()) }
     const auth = fakeAuth()
-    const service = createAccountService({ auth, drive: drive.client(() => auth.getAccessToken()), accounts: slowAccounts, withLock: memoryLock })
+    const service = createAccountService({ auth, drive: drive.client(() => auth.getAccessToken()), identify: drive.identify, accounts: slowAccounts, withLock: memoryLock })
 
     const starting = service.init()
     auth.nextUser = alice

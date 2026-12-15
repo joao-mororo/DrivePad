@@ -4,6 +4,7 @@ import { createBrowserAuthDiagnostics } from './authDiagnostics'
 import { AuthRequiredError } from './driveErrors'
 import { createDriveClient } from './driveClient'
 import { createGoogleAuth, getGoogleClientId } from './googleAuth'
+import { createSessionMonitor } from './sessionMonitor'
 
 const clientId = getGoogleClientId()
 
@@ -21,7 +22,29 @@ export const driveClient = createDriveClient({
 export const accountService = createAccountService({
   auth: googleAuth,
   drive: driveClient,
+  identify: (accessToken) =>
+    createDriveClient({
+      getAccessToken: async () => accessToken,
+      // A hung request must not leave the renewal open forever.
+      fetch: (input, init) => fetch(input, { ...init, signal: AbortSignal.timeout(15_000) }),
+    }).getUser(),
   accounts: accountsRepository,
   diagnostics: authDiagnostics,
   channel: createBroadcastAccountChannel(),
 })
+
+export const sessionMonitor = createSessionMonitor({ auth: googleAuth, account: accountService })
+
+/** Starts watching the token's lifetime. Returns a function that stops it. */
+export function startSessionMonitor(): () => void {
+  sessionMonitor.start()
+  // Timers are throttled in background tabs and stop while the computer sleeps.
+  const check = () => sessionMonitor.check()
+  document.addEventListener('visibilitychange', check)
+  window.addEventListener('focus', check)
+  return () => {
+    document.removeEventListener('visibilitychange', check)
+    window.removeEventListener('focus', check)
+    sessionMonitor.stop()
+  }
+}

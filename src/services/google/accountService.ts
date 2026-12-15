@@ -1,5 +1,5 @@
 import type { AccountsRepository } from '@/services/storage/accountsRepository'
-import type { DriveAccount } from '@/types/google'
+import type { DriveAccount, DriveUser } from '@/types/google'
 import type { WithLock } from '@/utils/lock'
 import { AppFolderError, createAppFolderService, type AppFolderResult } from './appFolder'
 import type { DriveApi } from './driveClient'
@@ -53,6 +53,8 @@ interface Deps {
   /** null when no client ID is configured. */
   auth: GoogleAuth | null
   drive: DriveApi
+  /** Who a token belongs to. Used to check a renewed token before it is put in use. */
+  identify: (accessToken: string) => Promise<DriveUser>
   accounts: AccountsRepository
   withLock?: WithLock
   diagnostics?: Pick<AuthDiagnostics, 'recordNeedsAuth'>
@@ -63,7 +65,7 @@ interface Deps {
  * Connection lifecycle of the Google account. Framework-agnostic: React reads
  * it through `subscribe`/`getState`. Nothing here blocks local editing.
  */
-export function createAccountService({ auth, drive, accounts, withLock, diagnostics, channel }: Deps) {
+export function createAccountService({ auth, drive, identify, accounts, withLock, diagnostics, channel }: Deps) {
   const folders = createAppFolderService({ drive, accounts, withLock })
   let state: AccountState = auth ? { status: 'disconnected' } : { status: 'unconfigured' }
   const listeners = new Set<() => void>()
@@ -135,6 +137,37 @@ export function createAccountService({ auth, drive, accounts, withLock, diagnost
     }
   }
 
+  /**
+   * Renews the token of the connected account while the old one still works:
+   * the account stays `connected` and a running sync is not interrupted.
+   */
+  async function doRenew(account: DriveAccount): Promise<ActionResult> {
+    try {
+      await auth!.authorize({
+        loginHint: account.email,
+        // Sync keeps running meanwhile: another account's token must never reach it.
+        verify: async (accessToken) => {
+          const user = await identify(accessToken)
+          if (user.permissionId !== account.accountId) {
+            throw new AuthCancelledError(`A conta escolhida não é ${account.email}. A conexão atual foi mantida.`)
+          }
+        },
+      })
+    } catch (error) {
+      if (error instanceof AuthCancelledError) return { ok: false, message: error.message }
+      console.error('Google session renewal failed', error)
+      return { ok: false, message: 'Não foi possível renovar a conexão com o Google.' }
+    }
+    // The old token ran out while the popup was open: reconnect, which resumes sync.
+    if (state.status === 'needs-auth' && state.account.accountId === account.accountId) return prepareFolder(state.account)
+    return { ok: true }
+  }
+
+  function reauthorize(): Promise<ActionResult> {
+    const account = 'account' in state ? state.account : null
+    return authorizeAndAttach({ loginHint: account?.email })
+  }
+
   return {
     getState: () => state,
     subscribe(listener: () => void) {
@@ -157,9 +190,19 @@ export function createAccountService({ auth, drive, accounts, withLock, diagnost
     connect: () => authorizeAndAttach({ selectAccount: true }),
 
     /** Re-authorize the remembered account (user gesture). Picking another account switches to it. */
-    reauthorize() {
-      const account = 'account' in state ? state.account : null
-      return authorizeAndAttach({ loginHint: account?.email })
+    reauthorize,
+
+    /**
+     * Gets a new token for the current account (user gesture), before or after
+     * the old one expired. A second call while one is open joins it.
+     */
+    renew(): Promise<ActionResult> {
+      if (connecting) return connecting
+      if (state.status !== 'connected') return reauthorize()
+      connecting = doRenew(state.account).finally(() => {
+        connecting = null
+      })
+      return connecting
     },
 
     /**
@@ -167,9 +210,9 @@ export function createAccountService({ auth, drive, accounts, withLock, diagnost
      * keep the account, ask the user to authorize again. Ignored if the user
      * already moved on (another account, disconnected, reconnecting).
      */
-    markNeedsAuth(accountId: string, reason: AuthLossReason = 'no-token'): void {
+    markNeedsAuth(accountId: string, reason: AuthLossReason = 'no-token', source: NeedsAuthSource = 'sync'): void {
       if ((state.status === 'connected' || state.status === 'error') && state.account.accountId === accountId) {
-        needsAuth(state.account, reason, 'sync')
+        needsAuth(state.account, reason, source)
       }
     },
 
