@@ -64,7 +64,7 @@ export function uniqueTitle(base: string, existingTitles: readonly string[], for
   }
 }
 
-type NamedNote = Pick<Note, 'title' | 'remoteName' | 'format'>
+type NamedNote = Pick<Note, 'title' | 'remoteName' | 'format' | 'newFileExtension'>
 
 export function formatOf(note: Pick<Note, 'format'> | null | undefined): NoteFormat {
   return note?.format ?? 'text'
@@ -75,9 +75,12 @@ export function formatOf(note: Pick<Note, 'format'> | null | undefined): NoteFor
  * exactly what it has (`.MD`, `.markdown`, or no extension at all): DrivePad
  * never adds or changes the extension of an existing document.
  */
-export function extensionOf(note: Pick<Note, 'remoteName' | 'format'>): string {
+export function extensionOf(note: Pick<Note, 'remoteName' | 'format' | 'newFileExtension'>): string {
   const format = formatOf(note)
-  if (note.remoteName === null) return FORMAT_EXTENSION[format]
+  if (note.remoteName === null) {
+    const chosen = note.newFileExtension
+    return chosen !== undefined && (chosen === '' || OWN_EXTENSION[format].test(chosen)) ? chosen : FORMAT_EXTENSION[format]
+  }
   const own = OWN_EXTENSION[format].exec(note.remoteName)?.[0]
   if (own) return own
   // A Markdown note whose file says otherwise was renamed by an app version that only knew .txt.

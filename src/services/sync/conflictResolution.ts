@@ -1,4 +1,5 @@
 import type { DrivePadDatabase } from '@/database/db'
+import { copyOf, takenNames, titleWithSuffix } from '@/features/notes/displayName'
 import { formatOf, identifyFile, uniqueTitle } from '@/features/notes/noteRules'
 import { enqueue } from '@/services/storage/syncQueueRepository'
 import type { Note, NoteConflict, NoteFormat, NoteRevision } from '@/types/note'
@@ -100,11 +101,13 @@ export function createConflictResolver(database: DrivePadDatabase, now: () => nu
 
         if (choice.type !== 'keep-both' || c.remoteContent === null) return null
         const titles = (await database.notes.filter((n) => n.deletedAt === null).toArray()).map((n) => n.title)
+        const named = copyOf({ title: c.remoteTitle ?? note.title, remoteName: c.remoteName, format: remoteFormat(note, c) }, '(Drive)')
         const copy: Note = {
           id: crypto.randomUUID(),
-          title: uniqueTitle(`${c.remoteTitle ?? note.title} (Drive)`, titles, remoteFormat(note, c)),
+          title: uniqueTitle(named.title, takenNames(titles), named.format),
           content: c.remoteContent,
-          format: remoteFormat(note, c),
+          format: named.format,
+          newFileExtension: named.newFileExtension,
           createdAt: timestamp,
           updatedAt: timestamp,
           deletedAt: null,
@@ -205,7 +208,7 @@ export function createConflictResolver(database: DrivePadDatabase, now: () => nu
         const titles = (await database.notes.filter((n) => n.deletedAt === null).toArray()).map((n) => n.title)
         const note: Note = {
           id: crypto.randomUUID(),
-          title: uniqueTitle(`${revision.title} (recuperada)`, titles, revision.format ?? 'text'),
+          title: uniqueTitle(titleWithSuffix(revision.title, '(recuperada)'), takenNames(titles), revision.format ?? 'text'),
           content: revision.content,
           // Copies made before Markdown support have no format: they come back as the plain text they were.
           format: revision.format ?? 'text',

@@ -4,9 +4,11 @@ import {
   APP_FOLDER_NAME,
   FOLDER_ID_KEY,
   FOLDER_MIME_TYPE,
+  isReleased,
   isSubfolder,
   NOTE_ID_KEY,
   NOTE_MIME_TYPE,
+  RELEASED_MARKER,
   SUBFOLDER_MARKER,
 } from '@/services/google/driveClient'
 import { AuthRequiredError, DriveApiError } from '@/services/google/driveErrors'
@@ -205,16 +207,17 @@ export class FakeDrive {
           const file = visible(user, id)
           return file ? publicView(file) : null
         }),
-      listChildren: (folderId, options) =>
-        call('listChildren', [folderId, options], (user) =>
+      listChildren: (folderId) =>
+        call('listChildren', [folderId], (user) =>
           [...this.files.values()]
             .filter((f) => listed(user, f) && !this.isTrashed(f) && f.parents.includes(folderId))
-            .slice(0, options?.pageSize ?? Infinity)
             .map(publicView),
         ),
-      trash: (id) =>
-        call('trash', [id], (user) => {
-          this.mutate(mustSee(user, id), { trashed: true })
+      releaseFolder: (id) =>
+        call('releaseFolder', [id], (user) => {
+          const file = this.mutate(mustSee(user, id), {})
+          file.appProperties = { ...file.appProperties, [RELEASED_MARKER.key]: RELEASED_MARKER.value }
+          return publicView(file)
         }),
       listFolderFiles: (folderIds) =>
         call('listFolderFiles', [folderIds], (user) =>
@@ -252,10 +255,10 @@ export class FakeDrive {
           return publicView(this.mutate(mustSee(user, fileId), { move: { from, to } }))
         }),
       listSubfolders: () =>
-        call('listSubfolders', [], (user) => [...this.files.values()].filter((f) => listed(user, f) && isSubfolder(f)).map(publicView)),
+        call('listSubfolders', [], (user) => [...this.files.values()].filter((f) => listed(user, f) && (isSubfolder(f) || isReleased(f))).map(publicView)),
       findSubfolders: (folderId) =>
         call('findSubfolders', [folderId], (user) =>
-          [...this.files.values()].filter((f) => listed(user, f) && f.appProperties?.[FOLDER_ID_KEY] === folderId).map(publicView),
+          [...this.files.values()].filter((f) => listed(user, f) && isSubfolder(f) && f.appProperties?.[FOLDER_ID_KEY] === folderId).map(publicView),
         ),
       createSubfolder: (parentId, { folderId, name }) =>
         call('createSubfolder', [parentId, folderId, name], (user) => {

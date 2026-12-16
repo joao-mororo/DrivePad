@@ -3,6 +3,7 @@ import { Folder as FolderIcon, Home } from 'lucide-react'
 import { useWorkspace } from '@/app/providers/WorkspaceProvider'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { displayTitle } from '@/features/notes/displayName'
 import { folderMoveError, noteMoveError, ROOT_LABEL } from '@/features/folders/folderRules'
 import { treeRows } from '@/features/folders/treeRows'
 import type { MovableItem } from '@/features/folders/useFolderWorkspace'
@@ -58,7 +59,7 @@ function MoveForm({ item, source, onDone }: { item: MovableItem; source: Note | 
   return (
     <form onSubmit={submit} className="grid min-w-0 gap-4">
       <DialogHeader>
-        <DialogTitle className="truncate pr-6 leading-tight">Mover “{'title' in source ? source.title : source.name}”</DialogTitle>
+        <DialogTitle className="truncate pr-6 leading-tight">Mover “{'title' in source ? displayTitle(source.title) : source.name}”</DialogTitle>
         <DialogDescription>
           {item.type === 'folder' ? 'A pasta vai com tudo o que há dentro dela.' : 'Escolha a pasta de destino.'}
         </DialogDescription>

@@ -43,6 +43,11 @@ export interface Note {
   /** Without extension (see `toFileName`). */
   title: string
   content: string
+  /**
+   * Extension for the file this note will create in Drive, for copies of files that do not have the usual one
+   * (`.markdown`, none at all). Absent = the usual one of the format. Once the file exists, its own name counts.
+   */
+  newFileExtension?: string
   /** Absent = plain text: notes from before Markdown support are never rewritten to add it. */
   format?: NoteFormat
   createdAt: number

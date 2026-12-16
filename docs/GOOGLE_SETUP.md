@@ -48,6 +48,6 @@ Para rodar em outros aparelhos da rede, use `npm run dev -- --host` e cadastre e
 8. **Desconexão.** Ao desconectar, nada é apagado do Drive nem do dispositivo.
 9. **Pastas no Drive.** Com a conta conectada, crie "Estudos", dentro dela "Bíblia", e mova uma nota para cada uma. No site do Drive, as pastas aparecem dentro de **DrivePad** e os arquivos são os mesmos (mesmo link de antes). O perfil 2 mostra a mesma árvore.
 10. **Pastas offline.** Com o perfil 1 offline, crie, renomeie e mova pastas e notas. Religue a rede e confira o Drive e o perfil 2.
-11. **Exclusão de pasta.** Exclua uma pasta com notas e subpastas. No Drive, as notas passam para **DrivePad** e as pastas vão para a lixeira.
+11. **Exclusão de pasta.** Exclua uma pasta com notas e subpastas. No Drive, as notas passam para **DrivePad** e as pastas continuam lá, vazias de notas, sem aparecer mais no app em nenhum dispositivo. Antes de excluir, coloque nelas, pelo site, um arquivo que não seja do DrivePad: ele deve continuar intacto.
 12. **Pastas mexidas no Drive.** Pelo site, mova uma nota entre pastas, renomeie uma pasta e mande outra, com notas, para a lixeira. No app, as notas dessa última vão para a raiz. A busca do Drive pode demorar alguns minutos para refletir a mudança.
 13. **Mesma pasta em dois lugares.** Com os dois perfis offline, mova a mesma pasta para lugares diferentes. Religue os dois e sincronize algumas vezes: os dois devem terminar iguais.

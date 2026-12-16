@@ -122,6 +122,8 @@ function DeleteFolder({ folderId, name, onDone }: { folderId: string; name: stri
     ...(subfolders > 0 ? [plural(subfolders, 'subpasta', 'subpastas')] : []),
   ].join(' e ')
 
+  const inDrive = folders.list.some((f) => ids.has(f.id) && f.driveFolderId !== null)
+
   const confirm = async () => {
     setBusy(true)
     await folders.remove(folderId)
@@ -142,6 +144,13 @@ function DeleteFolder({ folderId, name, onDone }: { folderId: string; name: stri
               : ''}
         </DialogDescription>
       </DialogHeader>
+      {inDrive && (
+        <p className="rounded-md border bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+          <strong className="font-medium text-foreground">No Google Drive, a pasta não será excluída.</strong> O DrivePad só enxerga os
+          arquivos que ele mesmo criou e não tem como garantir que não há outros dentro dela. Ela ficará lá, sem as anotações. Se quiser
+          excluí-la, confira o conteúdo no site do Drive.
+        </p>
+      )}
       <DialogFooter>
         <Button variant="outline" onClick={onDone}>
           Cancelar

@@ -1,4 +1,4 @@
-import { FOLDER_ID_KEY, isSubfolder, NOTE_ID_KEY, type DriveApi } from '@/services/google/driveClient'
+import { FOLDER_ID_KEY, isReleased, isSubfolder, NOTE_ID_KEY, type DriveApi } from '@/services/google/driveClient'
 import type { DriveFile } from '@/types/google'
 import type { Folder } from '@/types/folder'
 import type { RemoteFolder } from './folderStore'
@@ -16,8 +16,14 @@ export interface RemoteTree {
   live: RemoteFolder[]
   /** Local IDs of known folders that are no longer in DrivePad. */
   gone: Set<string>
-  /** Folders in the trash, inside DrivePad, parents before children. */
+  /** Folders in the trash, inside DrivePad, parents before children. Released ones (see `released`) have an empty `id`. */
   trashed: RemoteFolder[]
+  /**
+   * Drive IDs of the folders that DrivePad let go of (deleted in the app), live
+   * ones only. What another device put there at that very moment counts as being
+   * in the root.
+   */
+  released: Set<string>
   /** Drive folder ID → local folder ID (null = root), live folders only. */
   places: Map<string, string | null>
 }
@@ -34,7 +40,7 @@ export async function readRemoteTree(drive: DriveApi, rootId: string, known: rea
     const listed = files.get(folder.driveFolderId)
     if (listed ? !isOutdated(listed, folder.remoteVersion) : folder.deletedAt !== null && folder.syncStatus === 'synced') continue
     const file = await drive.getFile(folder.driveFolderId)
-    if (file && isSubfolder(file)) files.set(file.id, file)
+    if (file && (isSubfolder(file) || isReleased(file))) files.set(file.id, file)
     else files.delete(folder.driveFolderId)
   }
   const checked = new Set([rootId])
@@ -44,16 +50,23 @@ export async function readRemoteTree(drive: DriveApi, rootId: string, known: rea
     if (file.trashed || !parentId || files.has(parentId) || checked.has(parentId)) continue
     checked.add(parentId)
     const parent = await drive.getFile(parentId)
-    if (parent && isSubfolder(parent)) files.set(parent.id, parent)
+    if (parent && (isSubfolder(parent) || isReleased(parent))) files.set(parent.id, parent)
   }
+
+  const released = [...files.values()].filter(isReleased)
+  for (const file of released) files.delete(file.id)
 
   const children = new Map<string, DriveFile[]>()
   for (const file of files.values()) children.set(parentOf(file), [...(children.get(parentOf(file)) ?? []), file])
   const places = new Map<string, string | null>([[rootId, null]])
   const live = new Map<string, RemoteFolder[]>()
   const trashed: RemoteFolder[] = []
+  for (const file of released) {
+    if (file.trashed) trashed.push({ id: '', file, parentId: null })
+    else places.set(file.id, null)
+  }
   // Only what can be reached from the root: a folder moved out of DrivePad is no longer ours.
-  const reached: { driveId: string; id: string | null }[] = [{ driveId: rootId, id: null }]
+  const reached: { driveId: string; id: string | null }[] = [{ driveId: rootId, id: null }, ...released.map((f) => ({ driveId: f.id, id: null }))]
   for (const parent of reached) {
     for (const file of children.get(parent.driveId) ?? []) {
       const id = localIdOf(file)
@@ -77,6 +90,7 @@ export async function readRemoteTree(drive: DriveApi, rootId: string, known: rea
     }),
     gone: new Set(known.filter((f) => f.driveFolderId !== null && !live.has(f.id)).map((f) => f.id)),
     trashed,
+    released: new Set(released.filter((f) => !f.trashed).map((f) => f.id)),
     places,
   }
 }
@@ -91,7 +105,9 @@ export async function isInsideTree(drive: DriveApi, tree: RemoteTree, folderId: 
     if (tree.places.has(at)) return true
     seen.add(at)
     const folder = await drive.getFile(at)
-    if (!folder || folder.trashed || !isSubfolder(folder)) return false
+    if (!folder || folder.trashed) return false
+    if (isReleased(folder)) return true // let go of by another device a moment ago: the next pull takes the item to the root
+    if (!isSubfolder(folder)) return false
     at = folder.parents?.[0]
   }
   return false

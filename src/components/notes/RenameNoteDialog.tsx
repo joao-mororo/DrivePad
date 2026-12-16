@@ -10,7 +10,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { extensionOf, TITLE_MAX_LENGTH } from '@/features/notes/noteRules'
+import { displayTitle } from '@/features/notes/displayName'
+import { TITLE_MAX_LENGTH } from '@/features/notes/noteRules'
 
 export function RenameNoteDialog() {
   const { dialog, setDialog, notes, renameNote, editorRef } = useWorkspace()
@@ -30,7 +31,7 @@ export function RenameNoteDialog() {
     <Dialog open={open} onOpenChange={(open) => !open && close()}>
       <DialogContent className="sm:max-w-sm">
         {/* Keyed so the form resets each time a different note is renamed. */}
-        {note && <RenameForm key={note.id} noteId={note.id} title={note.title} extension={extensionOf(note)} onDone={close} rename={renameNote} />}
+        {note && <RenameForm key={note.id} noteId={note.id} name={displayTitle(note.title)} onDone={close} rename={renameNote} />}
       </DialogContent>
     </Dialog>
   )
@@ -38,24 +39,24 @@ export function RenameNoteDialog() {
 
 function RenameForm({
   noteId,
-  title,
-  extension,
+  name,
   onDone,
   rename,
 }: {
   noteId: string
-  title: string
-  /** May be empty: files that never had an extension keep it that way. */
-  extension: string
+  /** As shown: the stored title may have more. */
+  name: string
   onDone(): void
   rename: (id: string, title: string) => Promise<{ ok: true; title: string } | { ok: false; error: string }>
 }) {
-  const [value, setValue] = useState(title)
+  const [value, setValue] = useState(name)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
+    // Nothing typed: the stored title must not change just because less of it is shown.
+    if (value === name) return onDone()
     setBusy(true)
     const result = await rename(noteId, value)
     setBusy(false)
@@ -67,25 +68,22 @@ function RenameForm({
     <form onSubmit={(e) => void submit(e)} className="grid gap-4">
       <DialogHeader>
         <DialogTitle>Renomear anotação</DialogTitle>
-        <DialogDescription>O nome também é usado no arquivo{extension && ` ${extension}`} do Google Drive.</DialogDescription>
+        <DialogDescription>O nome também é usado no arquivo do Google Drive.</DialogDescription>
       </DialogHeader>
       <div className="grid gap-1.5">
-        <div className="flex items-center gap-1">
-          <Input
-            autoFocus
-            value={value}
-            maxLength={TITLE_MAX_LENGTH + extension.length}
-            aria-label="Nome da anotação"
-            aria-invalid={!!error || undefined}
-            aria-describedby={error ? 'rename-error' : undefined}
-            onFocus={(e) => e.currentTarget.select()}
-            onChange={(e) => {
-              setValue(e.target.value)
-              setError(null)
-            }}
-          />
-          <span className="text-sm text-muted-foreground">{extension}</span>
-        </div>
+        <Input
+          autoFocus
+          value={value}
+          maxLength={TITLE_MAX_LENGTH}
+          aria-label="Nome da anotação"
+          aria-invalid={!!error || undefined}
+          aria-describedby={error ? 'rename-error' : undefined}
+          onFocus={(e) => e.currentTarget.select()}
+          onChange={(e) => {
+            setValue(e.target.value)
+            setError(null)
+          }}
+        />
         {error && (
           <p id="rename-error" role="alert" className="text-xs text-destructive">
             {error}

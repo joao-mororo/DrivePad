@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -13,6 +14,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import type { EditorSurface } from '@/editor/surface'
 import { folderIdOf } from '@/features/folders/folderRules'
 import { useFolderWorkspace, type FolderWorkspace, type MovableItem } from '@/features/folders/useFolderWorkspace'
+import { ambiguousNames, displayTitle } from '@/features/notes/displayName'
 import { useNotes } from '@/features/notes/useNotes'
 import { formatOf, MARKDOWN_MIME_TYPE, toFileName, type TitleValidation } from '@/features/notes/noteRules'
 import { useSettings } from '@/features/settings/useSettings'
@@ -50,6 +52,8 @@ export type WorkspaceDialog =
 
 interface WorkspaceContextValue {
   notes: Note[] | undefined
+  /** What to call a note on screen (no extension). The file name is `toFileName()`. */
+  nameOf(note: Note): string
   folders: FolderWorkspace
   /** `undefined` while loading, `null` when the empty editor is shown. */
   activeNote: Note | null | undefined
@@ -190,6 +194,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const activateNote = useCallback((id: string) => setActiveNoteId(id), [])
 
+  const ambiguous = useMemo(() => ambiguousNames(notes ?? []), [notes])
+  const nameOf = useCallback((note: Note) => ambiguous.get(note.id) ?? displayTitle(note.title), [ambiguous])
+
   const deleteNote = useCallback(
     async (id: string) => {
       try {
@@ -201,8 +208,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           const rest = notes?.filter((n) => n.id !== id) ?? []
           setActiveNoteId(rest[Math.min(Math.max(index, 0), rest.length - 1)]?.id ?? null)
         }
-        const title = notes?.find((n) => n.id === id)?.title
-        toast(`"${title ?? 'Anotação'}" foi excluída.`, {
+        const note = notes?.find((n) => n.id === id)
+        toast(`"${note ? nameOf(note) : 'Anotação'}" foi excluída.`, {
           duration: 8000,
           action: {
             label: 'Desfazer',
@@ -217,7 +224,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         reportStorageError('Não foi possível excluir a anotação.', error)
       }
     },
-    [activeNoteId, notes],
+    [activeNoteId, notes, nameOf],
   )
 
   const duplicateNote = useCallback(
@@ -261,6 +268,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const value: WorkspaceContextValue = {
     notes,
+    nameOf,
     folders,
     activeNote,
     openNote,

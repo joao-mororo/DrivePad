@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useRef, type KeyboardEvent } from 'react'
-import { Home } from 'lucide-react'
 import { useWorkspace } from '@/app/providers/WorkspaceProvider'
 import { NoteListItem, type NoteBadge, type NoteRowActions } from '@/components/notes/NoteListItem'
-import { folderIdOf, ROOT_LABEL } from '@/features/folders/folderRules'
+import { folderIdOf } from '@/features/folders/folderRules'
 import { treeRows } from '@/features/folders/treeRows'
 import { useCurrentAccount } from '@/features/sync/useSync'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
@@ -96,21 +95,13 @@ export function NoteTree() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" onKeyDown={moveFocus} {...drag.handlers}>
-      {/* The empty space below the last row also stands for the root. */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2" data-drop-folder="">
-        {/* Not a button: only a place to drop things, always in sight. */}
-        {hasFolders && (
-          <div
-            data-root
-            className={cn(
-              'mb-px flex h-8 cursor-default items-center gap-2 rounded-md px-2.5 text-sm text-muted-foreground select-none pointer-coarse:h-10',
-              overRoot && (over.error ? 'ring-2 ring-destructive/50 ring-inset' : 'bg-primary/10 ring-2 ring-primary ring-inset'),
-            )}
-          >
-            <Home aria-hidden className="size-4" />
-            {ROOT_LABEL}
-          </div>
+      <div
+        data-scroll-list
+        className={cn(
+          'flex min-h-0 flex-1 flex-col overflow-y-auto px-1.5',
+          overRoot && !over.error && 'bg-primary/5 ring-2 ring-primary ring-inset',
         )}
+      >
         {ws.notes && notes.length === 0 && !hasFolders ? (
           <p className="px-3 py-6 text-center text-sm text-muted-foreground">
             Nenhuma anotação ainda.
@@ -118,7 +109,7 @@ export function NoteTree() {
             Comece a escrever ao lado.
           </p>
         ) : (
-          <ul className="flex flex-col gap-px">
+          <ul className="flex shrink-0 flex-col gap-px">
             {rows.map((row) =>
               row.type === 'folder' ? (
                 <FolderRow
@@ -140,7 +131,7 @@ export function NoteTree() {
                 <NoteListItem
                   key={row.note.id}
                   id={row.note.id}
-                  title={row.note.title}
+                  name={ws.nameOf(row.note)}
                   folderId={folderIdOf(row.note)}
                   depth={row.depth}
                   hasFolders={hasFolders}
@@ -154,10 +145,18 @@ export function NoteTree() {
             )}
           </ul>
         )}
+        {/* The root: this empty space, and the notes directly in it. Not the gaps between rows, where a slip would move things. */}
+        <div data-drop-folder="" className="min-h-2 flex-1" />
       </div>
+      {/* Also the root, and always in sight: a long list may have no empty space left. */}
       {drag.item && (
-        <p role="status" className={cn('shrink-0 truncate border-t px-3 py-2 text-xs', over?.error ? 'text-destructive' : 'text-muted-foreground')}>
-          {!over ? 'Solte em uma pasta ou na raiz' : (over.error ?? `Mover para ${over.label}`)}
+        <p
+          role="status"
+          data-drop-folder=""
+          data-drop-strip
+          className={cn('shrink-0 truncate border-t px-3 py-3 text-xs', over?.error && !overRoot ? 'text-destructive' : 'text-muted-foreground')}
+        >
+          {over ? (over.error ?? `Mover para ${over.label}`) : drag.rootAllowed ? 'Solte em uma pasta, ou aqui para a raiz' : 'Solte em uma pasta'}
         </p>
       )}
     </div>

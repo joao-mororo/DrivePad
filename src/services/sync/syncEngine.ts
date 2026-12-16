@@ -1,7 +1,7 @@
 import { folderIdOf, withDepth } from '@/features/folders/folderRules'
 import { formatOf, identifyFile, MARKDOWN_MIME_TYPE, toFileName } from '@/features/notes/noteRules'
 import { AppFolderError, createAppFolderService } from '@/services/google/appFolder'
-import { FOLDER_ID_KEY, NOTE_ID_KEY, NOTE_MIME_TYPE, type DriveApi, type FolderChanges, type NoteFileChanges } from '@/services/google/driveClient'
+import { FOLDER_ID_KEY, isReleased, isSubfolder, NOTE_ID_KEY, NOTE_MIME_TYPE, type DriveApi, type DriveMove, type FolderChanges, type NoteFileChanges } from '@/services/google/driveClient'
 import { authLossOf, DriveApiError, type AuthLossReason } from '@/services/google/driveErrors'
 import type { AccountsRepository } from '@/services/storage/accountsRepository'
 import type { DriveFile } from '@/types/google'
@@ -105,7 +105,7 @@ export function createSyncEngine({ drive, store, accounts, withLock = memoryLock
     // ---------- Pull ----------
 
     /** Where things are in Drive; kept up to date as folders are created. */
-    let tree: RemoteTree = { live: [], gone: new Set(), trashed: [], places: new Map() }
+    let tree: RemoteTree = { live: [], gone: new Set(), trashed: [], released: new Set(), places: new Map() }
     /** Drive files of notes with no file recorded here (an upload whose response was lost). */
     const unclaimed = new Map<string, DriveFile>()
 
@@ -124,14 +124,37 @@ export function createSyncEngine({ drive, store, accounts, withLock = memoryLock
         const deletedHere = new Set((await store.notesForAccount(accountId)).filter((n) => n.deletedAt !== null).map((n) => n.id))
         const rescue = attempt === 0 ? foldersWithNotesToRescue(tree, files, (noteId) => !deletedHere.has(noteId)) : []
         if (rescue.length === 0) {
+          await leaveReleased(files, rootId)
           await store.folders.applyRemote(accountId, tree.live, tree.gone)
           return files
         }
-        // Deleting a folder never deletes notes: it comes back from the trash, and is removed again once
+        // Deleting a folder never deletes notes: it comes back from the trash, and is let go of once
         // its notes are out. Recorded first, so that an interruption cannot bring it back for good.
-        await store.folders.deleteAgain(accountId, rescue)
+        await store.folders.deleteAgain(accountId, rescue.filter((f) => f.id !== ''))
         for (const { file } of rescue) if (file.explicitlyTrashed) await drive.updateFolder(file.id, { trashed: false })
       }
+    }
+
+    /**
+     * A note or folder put in a folder while that one was being deleted: it is
+     * taken to the root in Drive too, because the user may remove the leftover
+     * folder there. If it cannot be, it already counts as being in the root.
+     */
+    async function leaveReleased(files: DriveFile[], rootId: string) {
+      const move = async (file: DriveFile, send: (move: DriveMove) => Promise<DriveFile>) => {
+        const from = file.parents?.[0] ?? ''
+        if (file.trashed || !tree.released.has(from)) return file
+        guard()
+        try {
+          return await send({ from, to: rootId })
+        } catch (error) {
+          if (isRunFatal(error)) throw error
+          console.warn('Could not take an item out of a deleted folder', error)
+          return file
+        }
+      }
+      for (const folder of tree.live) folder.file = await move(folder.file, (m) => drive.updateFolder(folder.file.id, { move: m }))
+      for (const [i, file] of files.entries()) files[i] = await move(file, (m) => drive.updateNoteFile(file.id, { move: m }))
     }
 
     async function pull(rootId: string) {
@@ -371,22 +394,25 @@ export function createSyncEngine({ drive, store, accounts, withLock = memoryLock
       return 'done'
     }
 
-    /** Only an empty folder is removed, and to the trash. Whatever is still inside has to go out first. */
+    /**
+     * The folder itself is never trashed (see RELEASED_MARKER): DrivePad lets go
+     * of it. Notes and subfolders still inside have to go out first.
+     */
     async function pushFolderDelete(id: string): Promise<PushOutcome> {
       const folder = await store.folders.get(id)
       if (!folder || folder.deletedAt === null) return 'deferred'
       const files = new Map((await drive.findSubfolders(id)).map((f) => [f.id, f]))
       if (folder.driveFolderId !== null) {
         const current = await drive.getFile(folder.driveFolderId)
-        if (current) files.set(current.id, current)
+        if (current && isSubfolder(current)) files.set(current.id, current)
         else files.delete(folder.driveFolderId)
       }
       let last: DriveFile | null = null
       for (const file of files.values()) {
         if (file.trashed || !(await isInside(file))) continue
-        if ((await drive.listChildren(file.id, { pageSize: 1 })).length > 0) return 'blocked'
-        const trashed = await drive.updateFolder(file.id, { trashed: true })
-        if (!last || file.id === folder.driveFolderId) last = trashed
+        if ((await drive.listChildren(file.id)).some((f) => isNoteFile(f) || isSubfolder(f))) return 'blocked'
+        const released = await drive.releaseFolder(file.id)
+        if (!last || file.id === folder.driveFolderId) last = released
       }
       await store.folders.recordDeleted(id, last)
       return 'done'
@@ -426,7 +452,7 @@ export function createSyncEngine({ drive, store, accounts, withLock = memoryLock
     }
 
     async function pushUpsert(note: Note, sent: SentSnapshot, folderId: string): Promise<PushOutcome> {
-      const nameOver = (existing: string | null) => toFileName({ title: sent.title, remoteName: existing, format: note.format })
+      const nameOver = (existing: string | null) => toFileName({ title: sent.title, remoteName: existing, format: note.format, newFileExtension: note.newFileExtension })
       const name = nameOver(note.remoteName)
       const mimeType = formatOf(note) === 'markdown' ? MARKDOWN_MIME_TYPE : NOTE_MIME_TYPE
       const create = () => drive.createNoteFile(folderId, { noteId: note.id, name, mimeType, content: sent.content })
@@ -528,7 +554,7 @@ export function createSyncEngine({ drive, store, accounts, withLock = memoryLock
 
     async function mergeDuplicate(duplicateId: string, rootId: string) {
       for (const folder of await drive.listSubfolders()) {
-        if (folder.trashed || !folder.parents?.includes(duplicateId)) continue
+        if (folder.trashed || isReleased(folder) || !folder.parents?.includes(duplicateId)) continue
         guard()
         // It goes with everything inside, unless the canonical folder already has the same one.
         const twins = await drive.findSubfolders(folder.appProperties![FOLDER_ID_KEY])
@@ -540,7 +566,7 @@ export function createSyncEngine({ drive, store, accounts, withLock = memoryLock
         const existing = await drive.findNoteFile(rootId, file.appProperties![NOTE_ID_KEY])
         if (!existing) await drive.moveFile(file.id, duplicateId, rootId)
       }
-      if ((await drive.listChildren(duplicateId, { pageSize: 1 })).length === 0) await drive.trash(duplicateId)
+      if ((await drive.listChildren(duplicateId)).every(isReleased)) await drive.releaseFolder(duplicateId)
     }
 
     // ---------- Run ----------

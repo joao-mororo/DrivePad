@@ -5,7 +5,7 @@ import { FakeDrive, tokenFor } from '@/test/fakeDrive'
 import type { DriveUser } from '@/types/google'
 import { memoryLock, type WithLock } from '@/utils/lock'
 import { AppFolderError, createAppFolderService, pickCanonicalFolder } from './appFolder'
-import { APP_FOLDER_MARKER, APP_FOLDER_NAME, FOLDER_MIME_TYPE } from './driveClient'
+import { APP_FOLDER_MARKER, APP_FOLDER_NAME, FOLDER_MIME_TYPE, isReleased } from './driveClient'
 import { AuthRequiredError, DriveApiError } from './driveErrors'
 
 let database: DrivePadDatabase
@@ -128,7 +128,7 @@ describe('recovery and reuse', () => {
 })
 
 describe('duplicates across devices', () => {
-  it('two devices racing to create converge on the oldest folder and trash the empty loser', async () => {
+  it('two devices racing to create converge on the oldest folder and let go of the empty loser, without deleting it', async () => {
     const dbA = new DrivePadDatabase(`test-${crypto.randomUUID()}`)
     const dbB = new DrivePadDatabase(`test-${crypto.randomUUID()}`)
     // Separate devices: separate locks, so nothing serializes them.
@@ -142,7 +142,7 @@ describe('duplicates across devices', () => {
     expect(drive.count('createAppFolder')).toBe(2) // the race really happened
     expect(ra.folderId).toBe(rb.folderId)
     expect(drive.appFolders('alice')).toHaveLength(1)
-    expect(drive.appFolders('alice', { includeTrashed: true })).toHaveLength(2)
+    expect([...drive.files.values()].filter((f) => isReleased(f) && !f.trashed)).toHaveLength(1)
     await dbA.delete()
     await dbB.delete()
   })
@@ -202,7 +202,7 @@ describe('isolation between accounts', () => {
     const rb = await device(bob).folders.ensure('bob')
     expect(rb.folderId).not.toBe(ra.folderId)
     expect(rb.lostFolderId).toBe(ra.folderId)
-    expect(drive.calls.filter((c) => c.userId === 'bob' && c.method === 'trash')).toHaveLength(0)
+    expect(drive.calls.filter((c) => c.userId === 'bob' && c.method === 'releaseFolder')).toHaveLength(0)
     expect(drive.files.get(ra.folderId)?.trashed).toBe(false)
   })
 

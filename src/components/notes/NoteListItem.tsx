@@ -1,5 +1,5 @@
 import { memo, useState } from 'react'
-import { CloudUpload, Copy, FolderInput, HardDrive, Home, MoreHorizontal, Pencil, Trash2, TriangleAlert, UserRound } from 'lucide-react'
+import { CloudUpload, Copy, FileText, FolderInput, HardDrive, Home, MoreHorizontal, Pencil, Trash2, TriangleAlert, UserRound } from 'lucide-react'
 import { ACTIONS_CLASS, indent, LINE_CLASS, onRowKeyDown, ROW_CLASS } from '@/components/folders/rowStyles'
 import { Button } from '@/components/ui/button'
 import {
@@ -33,7 +33,8 @@ export interface NoteRowActions {
 
 interface NoteListItemProps {
   id: string
-  title: string
+  /** As shown (see `displayName.ts`), not the stored title. */
+  name: string
   /** Null = root. */
   folderId: string | null
   depth: number
@@ -50,7 +51,7 @@ interface NoteListItemProps {
 /** Only plain values as props: saving the text of a note never re-renders its row. */
 export const NoteListItem = memo(function NoteListItem({
   id,
-  title,
+  name,
   folderId,
   depth,
   active,
@@ -86,8 +87,9 @@ export const NoteListItem = memo(function NoteListItem({
           active && 'bg-accent before:absolute before:top-1/2 before:left-0 before:h-4 before:w-[3px] before:-translate-y-1/2 before:rounded-full before:bg-primary',
         )}
       >
-        <span title={title} className={cn('truncate text-sm', active && 'font-medium')}>
-          {title}
+        <FileText aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+        <span title={name} className={cn('truncate text-sm', active && 'font-medium')}>
+          {name}
         </span>
         {shown && (
           <span title={shown.label} className={cn('shrink-0', shown.className)}>
@@ -98,7 +100,7 @@ export const NoteListItem = memo(function NoteListItem({
       </div>
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="icon-xs" aria-label={`Ações de ${title}`} className={ACTIONS_CLASS}>
+          <Button variant="ghost" size="icon-xs" aria-label={`Ações de ${name}`} className={ACTIONS_CLASS}>
             <MoreHorizontal />
           </Button>
         </DropdownMenuTrigger>

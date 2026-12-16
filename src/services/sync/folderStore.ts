@@ -93,7 +93,7 @@ export function createFolderStore(database: DrivePadDatabase, now: () => number)
      * Combines Drive's hierarchy with the local one, in one transaction:
      * - three-way per field: what was changed only there is taken, what was
      *   changed here and not sent yet stays;
-     * - `gone` (in the trash, deleted forever or moved out of DrivePad): the
+     * - `gone` (in the trash, deleted forever, let go of or moved out of DrivePad): the
      *   folder is deleted here too, even with pending changes. Its notes are
      *   handled by `settleNotes`, never deleted;
      * - the result is repaired into a valid tree (`repairHierarchy`).

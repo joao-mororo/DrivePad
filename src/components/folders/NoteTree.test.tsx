@@ -50,7 +50,8 @@ const noteIn = async (title: string, folderId: string | null = null) => {
 }
 const rowEls = () => [...document.querySelectorAll<HTMLElement>('nav [data-row]')]
 const nameOf = (el: HTMLElement) => el.getAttribute('aria-label')?.replace(/^Pasta (.*), .*$/, '$1') ?? el.querySelector('span')!.textContent!
-const rootRow = () => document.querySelector('nav [data-root]')!
+/** The list itself: its empty area is the root. */
+const rootArea = () => document.querySelector('nav ul ~ [data-drop-folder=""]')!
 const isOpen = (name: string) => row(name).getAttribute('aria-expanded') === 'true'
 const press = (el: Element, key: string) => act(async () => void el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })))
 const rightClick = (el: Element) => act(async () => void el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })))
@@ -96,8 +97,8 @@ async function render() {
 function dragEvents() {
   const data = new Map<string, string>()
   const dataTransfer = { setData: (t: string, v: string) => data.set(t, v), getData: (t: string) => data.get(t) ?? '', effectAllowed: '', dropEffect: '' }
-  const fire = async (el: Element, name: string) => {
-    const event = Object.assign(new Event(name, { bubbles: true, cancelable: true }), { dataTransfer, relatedTarget: null })
+  const fire = async (el: Element, name: string, at: { clientX?: number; clientY?: number } = {}) => {
+    const event = Object.assign(new Event(name, { bubbles: true, cancelable: true }), { dataTransfer, relatedTarget: null, ...at })
     await act(async () => void el.dispatchEvent(event))
     return event.defaultPrevented
   }
@@ -128,7 +129,7 @@ describe('tree', () => {
     await noteIn('solta')
     await render()
     expect(rows()).toEqual(['Estudos', 'solta'])
-    expect(rootRow().textContent).toBe('Raiz')
+    expect(document.querySelector('nav')!.textContent).not.toContain('Raiz')
     await click(row('Estudos'))
     await waitFor(() => rows().includes('Bíblia'), 'the folder to open')
     expect(row('Estudos').getAttribute('aria-expanded')).toBe('true')
@@ -194,6 +195,37 @@ describe('tree', () => {
     expect(row('uma').textContent).toBe('uma')
     expect(row('uma').querySelector('time')).toBeNull()
     expect(row('uma').className).toContain('h-8')
+  })
+
+  it('each note has one file icon, and keeps its own state icon', async () => {
+    await noteIn('uma')
+    await db.notes.toCollection().modify({ syncStatus: 'conflict' })
+    await render()
+    expect(row('uma').querySelectorAll('svg.lucide-file-text')).toHaveLength(1)
+    expect(row('uma').querySelectorAll('svg')).toHaveLength(2)
+    expect(row('uma').textContent).toBe('umaConflito de sincronização')
+  })
+
+  it('extensions are hidden, except where two notes of a folder would look the same', async () => {
+    const a = await folder('A')
+    const legacy = await notesRepository.create({ title: 'antiga.md', content: 'x', format: 'text' })
+    const before = await notesRepository.get(legacy.id)
+    const fromDrive = { title: 'lista', content: '', accountId: null }
+    const one = await notesRepository.create(fromDrive)
+    const two = await notesRepository.create(fromDrive)
+    await db.notes.update(one.id, { title: 'lista', format: 'text', remoteName: 'lista.txt' })
+    await db.notes.update(two.id, { title: 'lista', format: 'markdown', remoteName: 'lista.md' })
+    await render()
+    expect(rows().sort()).toEqual(['A', 'antiga', 'lista.md', 'lista.txt'])
+    await act(async () => ws.setDialog({ type: 'quick-open' }))
+    const options = () => [...document.querySelectorAll('[role=option]')].map((o) => o.querySelector('span')!.textContent!).sort()
+    await waitFor(() => options().length === 3, 'the search')
+    expect(options()).toEqual(['antiga', 'lista.md', 'lista.txt'])
+    await act(async () => ws.setDialog(null))
+    await act(async () => void (await notesRepository.move(one.id, a)))
+    await waitFor(() => rows().includes('lista'), 'the names to be clear again')
+    expect(await notesRepository.get(legacy.id)).toEqual(before)
+    expect(await notesRepository.get(two.id)).toMatchObject({ title: 'lista', remoteName: 'lista.md' })
   })
 
   it('opening a note from the search opens the folders where it is', async () => {
@@ -298,6 +330,20 @@ describe('folder dialogs', () => {
     expect(rows().sort()).toEqual(['1', '2'])
   })
 
+  it('deleting says that a folder already in Drive stays there, and why; a local one does not mention it', async () => {
+    const a = await folder('A')
+    await folder('B')
+    await db.folders.update(await folder('Sub', a), { driveFolderId: 'f1' })
+    await render()
+    await act(async () => ws.setDialog({ type: 'folder-delete', folderId: a }))
+    await waitFor(() => dialogText(), 'the confirmation')
+    expect(dialogText()).toContain('No Google Drive, a pasta não será excluída.')
+    expect(dialogText()).toContain('só enxerga os arquivos que ele mesmo criou')
+    await act(async () => ws.setDialog({ type: 'folder-delete', folderId: ws.folders.list.find((f) => f.name === 'B')!.id }))
+    await waitFor(() => dialogText().includes('“B”'), 'the other one')
+    expect(dialogText()).not.toContain('Google Drive')
+  })
+
   it('"Mover para…" shows the hierarchy, with the impossible places disabled', async () => {
     const a = await folder('A')
     const b = await folder('B', a)
@@ -324,7 +370,7 @@ describe('drag and drop', () => {
     expect((await notesRepository.get(id))!.folderId).toBe(a)
     await act(() => settingsRepository.setFoldersExpanded([a], true))
     await waitFor(() => rows().includes('n'), 'the folder to open')
-    await dragTo(row('n'), rootRow().parentElement!) // the empty area counts as the root
+    await dragTo(row('n'), rootArea())
     await waitFor(async () => (await notesRepository.get(id))!.folderId === null, 'the note in the root')
   })
 
@@ -336,11 +382,33 @@ describe('drag and drop', () => {
     await waitFor(() => rows().includes('B'), 'open')
     expect(await dragTo(row('A'), row('B'))).toEqual({ accepted: false, status: 'Uma pasta não pode ir para dentro de uma subpasta dela.' })
     expect((await dragTo(row('A'), row('A'))).accepted).toBe(false)
-    expect((await dragTo(row('A'), rootRow().parentElement!)).accepted).toBe(false)
+    expect((await dragTo(row('A'), rootArea())).accepted).toBe(false)
     expect((await foldersRepository.get(a))!.parentId).toBeNull()
     expect((await foldersRepository.get(b))!.parentId).toBe(a)
-    expect(await dragTo(row('B'), rootRow().parentElement!)).toMatchObject({ accepted: true })
+    expect(await dragTo(row('B'), rootArea())).toEqual({ accepted: true, status: 'Mover para a raiz' })
     await waitFor(async () => (await foldersRepository.get(b))!.parentId === null, 'B in the root')
+  })
+
+  it('the line at the bottom also takes things to the root, and shows up only while dragging', async () => {
+    const a = await folder('A')
+    const id = await noteIn('n', a)
+    await settingsRepository.setFoldersExpanded([a], true)
+    await render()
+    await waitFor(() => rows().includes('n'), 'open')
+    const line = () => document.querySelector('nav [role=status]')
+    expect(line()).toBeNull()
+    const { fire } = dragEvents()
+    await fire(row('A'), 'dragstart')
+    expect(line()!.textContent).toBe('Solte em uma pasta') // already in the root
+    await fire(row('A'), 'dragend')
+    await fire(row('n'), 'dragstart')
+    expect(line()!.textContent).toBe('Solte em uma pasta, ou aqui para a raiz')
+    expect(document.documentElement.hasAttribute('data-dragging-item')).toBe(true)
+    expect(await fire(line()!, 'dragover')).toBe(true)
+    await fire(line()!, 'drop')
+    await waitFor(async () => (await notesRepository.get(id))!.folderId === null, 'the note in the root')
+    expect(line()).toBeNull()
+    expect(document.documentElement.hasAttribute('data-dragging-item')).toBe(false)
   })
 
   it('hovering a closed folder opens it without moving anything, and leaving cancels', async () => {
@@ -356,6 +424,83 @@ describe('drag and drop', () => {
     await fire(row('n'), 'dragend')
     expect((await notesRepository.get(id))!.folderId).toBeNull()
     expect(document.querySelector('nav [role=status]')).toBeNull()
+  })
+
+  it('the gaps between rows and the edges of the list are nowhere: a slip does not move anything', async () => {
+    const a = await folder('A')
+    const id = await noteIn('n', a)
+    await settingsRepository.setFoldersExpanded([a], true)
+    await render()
+    await waitFor(() => rows().includes('n'), 'open')
+    const list = document.querySelector('nav ul')!
+    for (const place of [list, list.parentElement!]) expect(await dragTo(row('n'), place)).toMatchObject({ accepted: false })
+    // Coming from a valid place, the highlight does not stay behind.
+    const { fire } = dragEvents()
+    await fire(row('n'), 'dragstart')
+    await fire(rootArea(), 'dragover')
+    expect(document.querySelector('nav [role=status]')!.textContent).toBe('Mover para a raiz')
+    expect(await fire(list, 'dragover')).toBe(false)
+    expect(document.querySelector('nav [role=status]')!.textContent).not.toContain('Mover')
+    await fire(row('n'), 'dragend')
+    expect((await notesRepository.get(id))!.folderId).toBe(a)
+  })
+
+  it('the strip that appears under the pointer does not count until the pointer moves away', async () => {
+    const a = await folder('A')
+    const id = await noteIn('n', a)
+    await settingsRepository.setFoldersExpanded([a], true)
+    await render()
+    await waitFor(() => rows().includes('n'), 'open')
+    const { fire } = dragEvents()
+    const at = (clientY: number) => ({ clientX: 50, clientY })
+    await fire(row('n'), 'dragstart', at(400))
+    const strip = document.querySelector('nav [role=status]')!
+    expect(await fire(strip, 'dragover', at(410))).toBe(false)
+    await fire(strip, 'drop', at(410))
+    expect((await notesRepository.get(id))!.folderId).toBe(a)
+    await fire(row('n'), 'dragstart', at(400))
+    expect(await fire(document.querySelector('nav [role=status]')!, 'dragover', at(430))).toBe(true)
+  })
+
+  it('cancelling closes the folders that were opened by hovering, and only those', async () => {
+    const a = await folder('A')
+    const b = await folder('B')
+    await noteIn('dentro', a)
+    await noteIn('n')
+    await settingsRepository.setFoldersExpanded([b], true)
+    await render()
+    const { fire } = dragEvents()
+    await fire(row('n'), 'dragstart')
+    await fire(row('A'), 'dragover')
+    await waitFor(() => isOpen('A'), 'A to open by itself')
+    await fire(row('n'), 'dragend')
+    await waitFor(() => !isOpen('A'), 'A to close again')
+    expect(isOpen('B')).toBe(true)
+    // With a drop inside, it stays open: that is where the note went.
+    await fire(row('n'), 'dragstart')
+    await fire(row('A'), 'dragover')
+    await waitFor(() => isOpen('A'), 'A to open by itself')
+    await fire(row('A'), 'drop')
+    await waitFor(() => ws.notes!.every((n) => n.folderId === a), 'the move')
+    expect(isOpen('A')).toBe(true)
+  })
+
+  it('one drop is one move, even if the browser repeats the event', async () => {
+    const a = await folder('A')
+    const id = await noteIn('n', a)
+    await settingsRepository.setFoldersExpanded([a], true)
+    await render()
+    await waitFor(() => rows().includes('n'), 'open')
+    const version = (await notesRepository.get(id))!.localVersion
+    const { fire } = dragEvents()
+    const source = row('n')
+    await fire(source, 'dragstart')
+    await fire(rootArea(), 'dragover')
+    await fire(rootArea(), 'drop')
+    await fire(rootArea(), 'drop')
+    await fire(source, 'dragend')
+    await waitFor(async () => (await notesRepository.get(id))!.folderId === null, 'the move')
+    expect((await notesRepository.get(id))!.localVersion).toBe(version + 1)
   })
 
   it('something dragged from outside the app is ignored', async () => {

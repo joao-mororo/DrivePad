@@ -22,7 +22,7 @@ export function QuickOpenDialog() {
 }
 
 function QuickOpen() {
-  const { notes, activeNote, folders, openNote, setDialog } = useWorkspace()
+  const { notes, nameOf, activeNote, folders, openNote, setDialog } = useWorkspace()
   const { list: folderList, map: folderMap } = folders
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState(0)
@@ -33,8 +33,8 @@ function QuickOpen() {
   const scopeId = onlyFolder ? openFolderId : null
   const results = useMemo(() => {
     const ids = scopeId === null ? null : new Set<string | null>(subtreeIds(folderList, scopeId))
-    return searchNotes(ids ? (notes ?? []).filter((n) => ids.has(folderIdOf(n))) : (notes ?? []), query).slice(0, 50)
-  }, [notes, query, folderList, scopeId])
+    return searchNotes(ids ? (notes ?? []).filter((n) => ids.has(folderIdOf(n))) : (notes ?? []), query, nameOf).slice(0, 50)
+  }, [notes, query, nameOf, folderList, scopeId])
 
   const choose = (id: string | undefined) => {
     if (!id) return
@@ -109,7 +109,7 @@ function QuickOpen() {
             <FileText className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
             <div className="min-w-0 flex-1">
               <div className="flex items-baseline gap-2">
-                <span className="truncate text-sm">{note.title}</span>
+                <span className="truncate text-sm">{nameOf(note)}</span>
                 <span className="ml-auto shrink-0 text-xs text-muted-foreground">{formatRelative(note.updatedAt)}</span>
               </div>
               {folderList.length > 0 && (

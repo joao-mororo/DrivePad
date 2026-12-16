@@ -7,7 +7,7 @@ import { FindBar } from '@/components/editor/FindBar'
 import { SourceEditor, type EditorViewProps } from '@/components/editor/SourceEditor'
 import { StatusBar } from '@/components/layout/StatusBar'
 import type { CaretInfo, EditorSurface } from '@/editor/surface'
-import { formatOf, toFileName } from '@/features/notes/noteRules'
+import { formatOf } from '@/features/notes/noteRules'
 import { useSettings } from '@/features/settings/useSettings'
 import { useEditorSession } from '@/hooks/useEditorSession'
 import { formatFull, formatRelative } from '@/utils/date'
@@ -50,6 +50,7 @@ export function NoteEditor() {
     saveNow,
     isMobile,
     ready,
+    nameOf,
   } = useWorkspace()
   const { settings, loaded } = useSettings()
   const { editorMode, wordWrap, fontSize, showStatusBar } = settings.preferences
@@ -116,7 +117,7 @@ export function NoteEditor() {
   }, [surface, activeNote?.id])
 
   const editorProps = {
-    label: activeNote ? `Conteúdo de ${activeNote.title}` : 'Nova anotação',
+    label: activeNote ? `Conteúdo de ${nameOf(activeNote)}` : 'Nova anotação',
     placeholder: activeNote ? '' : 'Comece a escrever…',
     readOnly: !ready,
     wordWrap,
@@ -136,7 +137,7 @@ export function NoteEditor() {
               title="Renomear (F2)"
               onClick={() => setDialog({ type: 'rename', noteId: activeNote.id })}
             >
-              {toFileName(activeNote)}
+              {nameOf(activeNote)}
             </button>
             <span className="ml-auto shrink-0 text-xs text-muted-foreground" title={formatFull(activeNote.updatedAt)}>
               Editado {formatRelative(activeNote.updatedAt)}

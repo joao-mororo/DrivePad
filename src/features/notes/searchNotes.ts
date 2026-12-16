@@ -1,4 +1,5 @@
 import type { Note } from '@/types/note'
+import { displayTitle } from './displayName'
 
 export interface SearchResult {
   note: Note
@@ -11,14 +12,20 @@ const normalize = (s: string) => s.normalize('NFD').replace(/\p{Diacritic}/gu, '
 /**
  * Accent- and case-insensitive search. Title matches rank above content
  * matches; within a group the original order (most recent first) is kept.
+ * `nameOf`: the name the user sees, which is searched along with the stored title.
  */
-export function searchNotes(notes: readonly Note[], query: string): SearchResult[] {
+export function searchNotes(
+  notes: readonly Note[],
+  query: string,
+  nameOf: (note: Note) => string = (note) => displayTitle(note.title),
+): SearchResult[] {
   const q = normalize(query.trim())
   if (!q) return notes.map((note) => ({ note, snippet: null }))
   const byTitle: SearchResult[] = []
   const byContent: SearchResult[] = []
   for (const note of notes) {
-    if (normalize(note.title).includes(q)) {
+    const name = nameOf(note)
+    if (normalize(note.title).includes(q) || (name !== note.title && normalize(name).includes(q))) {
       byTitle.push({ note, snippet: null })
       continue
     }

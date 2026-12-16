@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { toast } from 'sonner'
+import { useWorkspace } from '@/app/providers/WorkspaceProvider'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useGoogleAccount } from '@/features/authentication/useGoogleAccount'
@@ -15,6 +16,7 @@ import { formatRelative } from '@/utils/date'
  * (docs/ARCHITECTURE.md §8.1). Shown once per account.
  */
 export function LinkNotesDialog() {
+  const { nameOf } = useWorkspace()
   const { state } = useGoogleAccount()
   const connected = state.status === 'connected' ? state.account : null
   const stored = useStoredAccount(connected?.accountId ?? null)
@@ -99,7 +101,7 @@ export function LinkNotesDialog() {
                   checked={selected.has(note.id)}
                   onChange={(e) => toggle(note.id, e.target.checked)}
                 />
-                <span className="min-w-0 flex-1 truncate text-sm">{note.title}</span>
+                <span className="min-w-0 flex-1 truncate text-sm">{nameOf(note)}</span>
                 <span className="shrink-0 text-xs text-muted-foreground">{formatRelative(note.updatedAt)}</span>
               </label>
             </li>

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { FOLDER_ID_KEY, NOTE_ID_KEY } from '@/services/google/driveClient'
+import { FOLDER_ID_KEY, isReleased, NOTE_ID_KEY } from '@/services/google/driveClient'
 import { AuthRequiredError, DriveApiError } from '@/services/google/driveErrors'
 import { FakeDrive } from '@/test/fakeDrive'
 import { createDevice, type Device } from '@/test/syncHarness'
@@ -133,7 +133,7 @@ describe('sending folders', () => {
       delete n.syncedFolderId
     })
     const before = { ...(await laptop.note(note.id)) }
-    const writes = () => drive.calls.filter((c) => /^(update|create|move|trash)/.test(c.method)).length
+    const writes = () => drive.calls.filter((c) => /^(update|create|move|release)/.test(c.method)).length
     const count = writes()
     await laptop.sync()
     expect(writes()).toBe(count)
@@ -436,7 +436,7 @@ describe('two devices', () => {
 })
 
 describe('deleting folders', () => {
-  it('notes leave first, then folders go to the trash from the inside out', async () => {
+  it('notes leave first, then folders are let go of from the inside out', async () => {
     const [laptop, phone] = [await device(), await device()]
     const { study, notes } = await studies(laptop)
     await phone.sync()
@@ -444,8 +444,8 @@ describe('deleting folders', () => {
     const before = drive.calls.length
     await laptop.folders.remove(study)
     expect((await laptop.sync()).status).toBe('ok')
-    const writes = drive.calls.slice(before).filter((c) => /^(update|create|move|trash)/.test(c.method))
-    expect(writes.map((c) => c.method)).toEqual(['updateNoteFile', 'updateNoteFile', 'updateNoteFile', 'updateFolder', 'updateFolder'])
+    const writes = drive.calls.slice(before).filter((c) => /^(update|create|move|release)/.test(c.method))
+    expect(writes.map((c) => c.method)).toEqual(['updateNoteFile', 'updateNoteFile', 'updateNoteFile', 'releaseFolder', 'releaseFolder'])
     expect(writes.slice(3).map((c) => drive.files.get(c.args[0] as string)!.name)).toEqual(['Bíblia', 'Estudos'])
     expect(drive.tree('alice')).toEqual(['Gênesis.md', 'Romanos.md', 'Teologia.md'])
     expect(notes.map((n) => drive.noteFile(n.id)!.id)).toEqual(ids)
@@ -456,7 +456,7 @@ describe('deleting folders', () => {
   })
 
   it('the network fails at every step in turn: no folder is removed with a note inside, and it ends', async () => {
-    for (let step = 0; step < 8; step++) {
+    for (let step = 0; step < 16; step++) {
       drive = new FakeDrive()
       alice = drive.addUser('alice')
       const laptop = await device()
@@ -464,7 +464,7 @@ describe('deleting folders', () => {
       await laptop.folders.remove(study)
       let writes = 0
       drive.onCall = (method) => {
-        if (!/^(update|list)/.test(method)) return
+        if (!/^(update|list|release|find)/.test(method)) return
         if (writes++ === step) throw network()
       }
       await laptop.sync()
@@ -493,7 +493,7 @@ describe('deleting folders', () => {
     expect(drive.noteFiles('alice')).toHaveLength(notes.length)
   })
 
-  it('a note that arrives between the emptiness check and the removal is taken out of the trash', async () => {
+  it('a note that arrives between the check and the moment the folder is let go of comes to the root', async () => {
     const [laptop, phone] = [await device(), await device()]
     const a = await laptop.folder('A')
     const note = await noteIn(laptop, 'n')
@@ -501,12 +501,12 @@ describe('deleting folders', () => {
     await phone.sync()
     await laptop.folders.remove(a)
     drive.onCall = (method) => {
-      if (method !== 'updateFolder') return
+      if (method !== 'releaseFolder') return
       drive.onCall = null
       drive.userMove(drive.noteFile(note.id)!.id, drive.subfolder('A')!.id) // the other device, at that very moment
     }
     await laptop.sync()
-    expect(drive.noteFile(note.id)).toBeUndefined() // in the trash along with the folder
+    expect(drive.noteFile(note.id)).toBeDefined() // in the leftover folder, never in the trash
     await settle(laptop, phone)
     expect(drive.tree('alice')).toEqual(['n.md'])
     expect(drive.subfolder('A')).toBeUndefined()
@@ -537,6 +537,161 @@ describe('deleting folders', () => {
     await settle(laptop, phone)
     expect(await laptop.note(notes[1].id)).toMatchObject({ content: 'celular', folderId: null })
     expect(drive.subfolder('Bíblia')).toBeUndefined()
+  })
+})
+
+describe('a deleted folder stays in Drive', () => {
+  const FOLDER = 'application/vnd.google-apps.folder'
+  const inDrive = (name: string) => [...drive.files.values()].find((f) => f.name === name)!
+  const trashedFolders = () => [...drive.files.values()].filter((f) => f.mimeType === FOLDER && drive.isTrashed(f)).map((f) => f.name)
+
+  it('files of other programs inside it, at any depth, are never sent to the trash, and it does not come back to the app', async () => {
+    const [laptop, phone] = [await device(), await device()]
+    const { study } = await studies(laptop)
+    await phone.sync()
+    const deep = drive.addUserFile('alice', { name: 'contrato.pdf', parents: [drive.subfolder('Bíblia')!.id] })
+    const top = drive.addUserFile('alice', { name: 'foto.jpg', parents: [drive.subfolder('Estudos')!.id] })
+    const byHand = drive.addUserFile('alice', { name: 'Minha', mimeType: FOLDER, parents: [drive.subfolder('Estudos')!.id] })
+    const inside = drive.addUserFile('alice', { name: 'dentro.txt', parents: [byHand.id] })
+    const place = drive.subfolder('Bíblia')!.parents
+    await laptop.folders.remove(study)
+    await settle(laptop, phone, laptop)
+    for (const file of [deep, top, byHand, inside]) expect(drive.isTrashed(drive.files.get(file.id)!), file.name).toBe(false)
+    expect(trashedFolders()).toEqual([])
+    expect(inDrive('Bíblia').parents).toEqual(place)
+    expect([inDrive('Estudos'), inDrive('Bíblia')].every(isReleased)).toBe(true)
+    for (const d of [laptop, phone]) expect(await d.tree()).toEqual(['Gênesis', 'Romanos', 'Teologia'])
+    const newcomer = await device()
+    await settle(newcomer)
+    expect(await newcomer.tree()).toEqual(['Gênesis', 'Romanos', 'Teologia'])
+  })
+
+  it.each(['listChildren', 'findSubfolders', 'releaseFolder', 'getFile'] as const)('when %s fails nothing is removed or lost, and it is tried again', async (method) => {
+    const laptop = await device()
+    const { study } = await studies(laptop)
+    const pdf = drive.addUserFile('alice', { name: 'x.pdf', parents: [drive.subfolder('Bíblia')!.id] })
+    await laptop.folders.remove(study)
+    drive.failNext(method, new DriveApiError('server', 0, 'Listagem incompleta do Google Drive'))
+    expect((await laptop.sync()).status).toBe('error')
+    expect(trashedFolders()).toEqual([])
+    expect((await laptop.queue()).length).toBeGreaterThan(0)
+    await settle(laptop)
+    expect(drive.isTrashed(drive.files.get(pdf.id)!)).toBe(false)
+    expect(drive.tree('alice')).toEqual(['Gênesis.md', 'Romanos.md', 'Teologia.md'])
+  })
+
+  it('a lost answer after letting go is recognized on the next run', async () => {
+    const laptop = await device()
+    const a = await laptop.folder('A')
+    await laptop.sync()
+    await laptop.folders.remove(a)
+    drive.failNext('releaseFolder', network(), { afterApply: true })
+    await laptop.sync()
+    await settle(laptop)
+    expect(calls('releaseFolder')).toHaveLength(1)
+    expect(await laptop.tree()).toEqual([])
+  })
+
+  it('a note that listings do not show yet is not lost: it comes to the root', async () => {
+    const [laptop, phone] = [await device(), await device()]
+    const a = await laptop.folder('A')
+    await laptop.sync()
+    await phone.sync()
+    const note = await noteIn(phone, 'nova', a)
+    await phone.sync()
+    drive.lagging.add(drive.noteFile(note.id)!.id)
+    await laptop.folders.remove(a)
+    await settle(laptop) // for this device the folder looked empty
+    expect(isReleased(inDrive('A'))).toBe(true)
+    drive.lagging.clear()
+    await settle(laptop, phone)
+    expect(drive.tree('alice')).toEqual(['nova.md'])
+    expect(drive.noteFile(note.id)!.parents).toEqual([root().id])
+    for (const d of [laptop, phone]) expect(await d.tree()).toEqual(['nova'])
+  })
+
+  it('a subfolder that arrives at that very moment comes to the root, with its notes', async () => {
+    const [laptop, phone] = [await device(), await device()]
+    const a = await laptop.folder('A')
+    const b = await laptop.folder('B')
+    await noteIn(laptop, 'n', b)
+    await laptop.sync()
+    await phone.sync()
+    await laptop.folders.remove(a)
+    drive.onCall = (method) => {
+      if (method !== 'releaseFolder') return
+      drive.onCall = null
+      drive.userMove(drive.subfolder('B')!.id, drive.subfolder('A')!.id)
+    }
+    await settle(laptop, phone)
+    expect(drive.subfolder('B')!.parents).toEqual([root().id])
+    for (const d of [laptop, phone]) expect(await d.tree()).toEqual(['B /', 'B / n'])
+  })
+
+  it('a folder let go of by another device between the pull and the push is not taken for a deleted note', async () => {
+    const [laptop, phone] = [await device(), await device()]
+    const { bible, notes } = await studies(laptop)
+    await phone.sync()
+    await phone.notes.updateContent(notes[1].id, 'editada')
+    const fileId = drive.noteFile(notes[1].id)!.id
+    drive.onCall = async (method) => {
+      if (method !== 'getFile' || drive.count('listFolderFiles') === 0 || drive.calls.at(-1)!.args[0] !== fileId) return
+      drive.onCall = null
+      const folder = drive.files.get(drive.subfolder('Bíblia')!.id)!
+      folder.appProperties = { ...folder.appProperties, drivepad: 'released' }
+      folder.version = String(Number(folder.version) + 1)
+    }
+    expect(await phone.sync()).toMatchObject({ conflicts: 0 })
+    expect(drive.onCall).toBeNull()
+    await settle(phone, laptop)
+    expect(await phone.folders.get(bible)).toMatchObject({ deletedAt: expect.any(Number) })
+    for (const d of [phone, laptop]) {
+      expect(await d.note(notes[1].id)).toMatchObject({ content: 'editada', folderId: null, deletedAt: null, conflict: null })
+      expect(await d.note(notes[2].id)).toMatchObject({ folderId: null, deletedAt: null })
+    }
+  })
+
+  it('a note in a folder already let go of, that listings do not show yet, is not taken for a deleted note', async () => {
+    const [laptop, phone] = [await device(), await device()]
+    const note = await noteIn(laptop, 'n')
+    await laptop.sync()
+    await phone.sync()
+    await phone.notes.move(note.id, await phone.folder('Nova'))
+    await phone.sync()
+    const folder = drive.files.get(drive.subfolder('Nova')!.id)!
+    folder.appProperties = { ...folder.appProperties, drivepad: 'released' }
+    drive.lagging.add(folder.id)
+    await laptop.sync()
+    expect((await laptop.note(note.id))!.deletedAt).toBeNull()
+    drive.lagging.clear()
+    await settle(laptop, phone)
+    expect(drive.noteFile(note.id)!.parents).toEqual([root().id])
+    for (const d of [laptop, phone]) expect(await d.tree()).toEqual(['n'])
+  })
+
+  it('the user removes the leftover in Drive while a note is still there: the note is saved', async () => {
+    const laptop = await device()
+    const a = await laptop.folder('A')
+    const note = await noteIn(laptop, 'n')
+    await laptop.sync()
+    await laptop.folders.remove(a)
+    await laptop.sync()
+    drive.userMove(drive.noteFile(note.id)!.id, inDrive('A').id)
+    drive.userTrash(inDrive('A').id)
+    await settle(laptop)
+    expect(drive.tree('alice')).toEqual(['n.md'])
+    expect(await laptop.tree()).toEqual(['n'])
+  })
+
+  it('a new folder with the same name is another folder', async () => {
+    const laptop = await device()
+    await laptop.folders.remove(await studies(laptop).then((s) => s.study))
+    await laptop.sync()
+    const again = await laptop.folder('Estudos')
+    await noteIn(laptop, 'x', again)
+    await settle(laptop)
+    expect(await laptop.tree()).toEqual(['Estudos /', 'Estudos / x', 'Gênesis', 'Romanos', 'Teologia'])
+    expect([...drive.files.values()].filter((f) => f.name === 'Estudos')).toHaveLength(2)
   })
 })
 
@@ -652,7 +807,10 @@ it.each([1, 2, 3, 4, 5, 6])('random changes converge (seed %i)', async (seed) =>
   const random = (n: number) => (state = (state * 48271) % 2147483647) % n
   const all = [await device(), await device(), await device()]
   const texts = new Map<string, string>()
+  const external: string[] = []
   for (let i = 0; i < 60; i++) {
+    const inDrive = [...drive.files.values()].filter((f) => f.appProperties?.[FOLDER_ID_KEY])
+    if (inDrive.length && !random(5)) external.push(drive.addUserFile('alice', { name: `x${i}.pdf`, parents: [inDrive[random(inDrive.length)].id] }).id)
     const d = all[random(3)]
     const live = await d.folders.listActive()
     const notes = await d.notes.listActive()
@@ -666,7 +824,7 @@ it.each([1, 2, 3, 4, 5, 6])('random changes converge (seed %i)', async (seed) =>
     else if (action === 4) texts.set((await noteIn(d, `n${i}`, target)).id, `texto de n${i}`)
     else if (action === 5 && notes.length) await d.notes.move(notes[random(notes.length)].id, target)
     else {
-      if (random(3) === 0) drive.failNext((['updateFolder', 'updateNoteFile', 'createSubfolder', 'createNoteFile'] as const)[random(4)], network(), { afterApply: random(2) === 0 })
+      if (random(3) === 0) drive.failNext((['updateFolder', 'updateNoteFile', 'createSubfolder', 'createNoteFile', 'releaseFolder', 'listChildren'] as const)[random(6)], network(), { afterApply: random(2) === 0 })
       await d.expireBackoff()
       await d.sync()
     }
@@ -685,6 +843,9 @@ it.each([1, 2, 3, 4, 5, 6])('random changes converge (seed %i)', async (seed) =>
     for (const d of all) expect(await d.note(id)).toMatchObject({ content, deletedAt: null, conflict: null })
   }
   expect(drive.noteFiles('alice')).toHaveLength(texts.size)
+  // Whatever was deleted along the way, nothing that is not DrivePad's was touched, nor any folder trashed.
+  expect(external.length).toBeGreaterThan(0)
+  for (const id of external) expect(drive.isTrashed(drive.files.get(id)!)).toBe(false)
   // Drive shows the same hierarchy.
   const notesHere = first.filter((line) => !line.endsWith(' /')).map((line) => `${line.replaceAll(' / ', '/')}.md`)
   expect(drive.tree('alice')).toEqual(notesHere.sort())

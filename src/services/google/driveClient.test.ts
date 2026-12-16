@@ -29,9 +29,9 @@ describe('queries stay inside the DrivePad scope', () => {
 
   it('lists files only with the folder ID as parent filter', async () => {
     const { client, url } = setup(json({ files: [] }))
-    await client.listChildren('folderABC123xyz', { pageSize: 1 })
+    await client.listChildren('folderABC123xyz')
     expect(url().searchParams.get('q')).toBe("'folderABC123xyz' in parents and trashed = false")
-    expect(url().searchParams.get('pageSize')).toBe('1')
+    expect(url().searchParams.get('fields')).toContain('incompleteSearch')
   })
 
   it('rejects malformed IDs before any request (no query injection)', async () => {
@@ -61,6 +61,35 @@ describe('queries stay inside the DrivePad scope', () => {
     )
     expect((await client.findAppFolders()).map((f) => f.id)).toEqual(['a', 'b'])
     expect(url(1).searchParams.get('pageToken')).toBe('p2')
+  })
+})
+
+describe('listings are complete or fail', () => {
+  it('an empty first page is not an empty folder', async () => {
+    const { client } = setup(json({ files: [], nextPageToken: 'p2' }), json({ files: [{ id: 'b' }] }))
+    expect((await client.listChildren('folderABC123xyz')).map((f) => f.id)).toEqual(['b'])
+  })
+
+  it.each([
+    ['a search Drive did not finish', { files: [], incompleteSearch: true }],
+    ['an answer without the list', {}],
+    ['an empty answer', null],
+  ])('%s is an error, not an empty list', async (_, body) => {
+    const { client } = setup(json(body))
+    await expect(client.listChildren('folderABC123xyz')).rejects.toBeInstanceOf(DriveApiError)
+  })
+
+  it('a failure in the second page discards the first', async () => {
+    const { client } = setup(json({ files: [{ id: 'a' }], nextPageToken: 'p2' }), new Error('offline'))
+    await expect(client.listSubfolders()).rejects.toMatchObject({ kind: 'network' })
+  })
+
+  it('letting go of a folder changes only its private marker: no trash, no parents, no name', async () => {
+    const { client, fetchMock, url } = setup(json({ id: 'folderABC123xyz' }))
+    await client.releaseFolder('folderABC123xyz')
+    expect(fetchMock.mock.calls[0][1]?.method).toBe('PATCH')
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({ appProperties: { drivepad: 'released' } })
+    expect([...url().searchParams.keys()]).toEqual(['fields'])
   })
 })
 

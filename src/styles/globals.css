@@ -112,3 +112,8 @@
 .editor-surface::selection {
   background: color-mix(in oklab, var(--primary) 30%, transparent);
 }
+
+/* While something is being dragged in the sidebar, notifications step aside: they come back right after. */
+[data-dragging-item] [data-sonner-toaster] * {
+  visibility: hidden;
+}

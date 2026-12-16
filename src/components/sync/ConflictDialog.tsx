@@ -6,6 +6,7 @@ import { useWorkspace } from '@/app/providers/WorkspaceProvider'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { db } from '@/database/db'
+import { displayTitle } from '@/features/notes/displayName'
 import { conflictResolver } from '@/services/sync'
 import { ConflictResolutionError, type ConflictChoice } from '@/services/sync/conflictResolution'
 import type { Note } from '@/types/note'
@@ -59,6 +60,7 @@ export function ConflictDialog() {
 }
 
 function ConflictList({ conflicts, onPick, onClose }: { conflicts: Note[]; onPick(id: string): void; onClose(): void }) {
+  const { nameOf } = useWorkspace()
   return (
     <>
       <DialogHeader>
@@ -78,7 +80,7 @@ function ConflictList({ conflicts, onPick, onClose }: { conflicts: Note[]; onPic
                 onClick={() => onPick(n.id)}
                 className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
               >
-                <span className="min-w-0 flex-1 truncate">{n.title}</span>
+                <span className="min-w-0 flex-1 truncate">{nameOf(n)}</span>
                 <span className="shrink-0 text-xs text-muted-foreground">{kindLabel(n)}</span>
                 <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
               </button>
@@ -134,7 +136,9 @@ function ConflictView({
   onResolve(note: Note, choice: ConflictChoice, done: string): Promise<void>
   onCancel(): void
 }) {
+  const name = useWorkspace().nameOf(note)
   const conflict = note.conflict!
+  const remoteName = conflict.remoteTitle && displayTitle(conflict.remoteTitle)
   const [merging, setMerging] = useState(false)
   const [merged, setMerged] = useState(note.content)
   const [busy, setBusy] = useState(false)
@@ -153,7 +157,7 @@ function ConflictView({
     return (
       <>
         <DialogHeader>
-          <DialogTitle>Conflito em “{note.title}”</DialogTitle>
+          <DialogTitle>Conflito em “{name}”</DialogTitle>
           <DialogDescription>
             Esta anotação foi alterada neste dispositivo e em outro lugar desde a última sincronização. Nada foi
             sobrescrito. {SAVED_NOTE}
@@ -181,7 +185,7 @@ function ConflictView({
             <TextPane
               label="No Google Drive"
               text={conflict.remoteContent ?? ''}
-              detail={[conflict.remoteTitle && conflict.remoteTitle !== note.title ? `“${conflict.remoteTitle}”` : null, remoteWhen]
+              detail={[remoteName && remoteName !== displayTitle(note.title) ? `“${remoteName}”` : null, remoteWhen]
                 .filter(Boolean)
                 .join(' · ')}
             />
@@ -225,7 +229,7 @@ function ConflictView({
     return (
       <>
         <DialogHeader>
-          <DialogTitle>“{note.title}” foi excluída no Google Drive</DialogTitle>
+          <DialogTitle>“{name}” foi excluída no Google Drive</DialogTitle>
           <DialogDescription>
             O arquivo foi excluído ou removido da pasta DrivePad em outro lugar, mas esta anotação tem alterações feitas
             neste dispositivo. Nada foi apagado aqui.
@@ -254,7 +258,7 @@ function ConflictView({
   return (
     <>
       <DialogHeader>
-        <DialogTitle>“{note.title}” mudou depois de ser excluída</DialogTitle>
+        <DialogTitle>“{name}” mudou depois de ser excluída</DialogTitle>
         <DialogDescription>
           Você excluiu esta anotação neste dispositivo, mas ela foi alterada em outro lugar. O arquivo continua no Google
           Drive até você decidir.

@@ -206,7 +206,7 @@ describe('DrivePad folder problems', () => {
 
     await laptop.sync()
     expect(drive.noteFiles('alice').every((f) => f.parents.includes(canonical.id))).toBe(true)
-    expect(drive.files.get(duplicate.id)?.trashed).toBe(true)
+    expect(drive.files.get(duplicate.id)).toMatchObject({ trashed: false, appProperties: { drivepad: 'released' } })
     expect(await laptop.note(strayId)).toMatchObject({ content: 'estava na pasta duplicada', accountId: 'alice' })
   })
 

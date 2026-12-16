@@ -59,7 +59,7 @@ it('disconnecting keeps the folder, its files and the stored folder ID; reconnec
   expect(service.getState()).toEqual({ status: 'disconnected' })
   expect(drive.files.get(folderId)?.trashed).toBe(false)
   expect(drive.files.get(note.id)?.trashed).toBe(false)
-  expect(drive.count('trash')).toBe(0)
+  expect(drive.count('releaseFolder')).toBe(0)
   expect(await accounts.get('alice')).toMatchObject({ folderId, connected: false })
 
   auth.nextUser = alice

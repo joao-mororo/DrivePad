@@ -1,4 +1,4 @@
-import { NotebookPen, PanelLeftOpen, Settings } from 'lucide-react'
+import { PanelLeftOpen, Settings } from 'lucide-react'
 import { useWorkspace } from '@/app/providers/WorkspaceProvider'
 import { AppMenu } from '@/components/layout/AppMenu'
 import { SyncIndicator } from '@/components/sync/SyncIndicator'
@@ -21,10 +21,6 @@ export function TopBar() {
           <TooltipContent>Mostrar anotações</TooltipContent>
         </Tooltip>
       )}
-      <div className="flex items-center gap-1.5 px-1.5 select-none">
-        <NotebookPen className="size-4 text-primary" aria-hidden />
-        <span className="hidden text-sm font-semibold sm:inline">DrivePad</span>
-      </div>
       <AppMenu />
       <div className="ml-auto flex items-center gap-0.5">
         <SyncIndicator />

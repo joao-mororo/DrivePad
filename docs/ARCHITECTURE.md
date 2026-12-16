@@ -159,7 +159,7 @@ Configurações ─► accountService.connect()            (gesto do usuário)
    - Se sim e não houver duplicata mais antiga, é **reutilizada**.
    - Se ela for uma duplicata **vazia** de uma pasta mais antiga, o app troca para a canônica (não apaga nada).
 2. Se o ID salvo sumiu ou está na lixeira, ele é reportado em `lostFolderId` e o app procura pastas com o marcador. Encontrando, **recupera** a canônica.
-3. Se nenhuma pasta existe, ele **cria** uma e lista de novo. Se outro dispositivo criou uma ao mesmo tempo, as duas escolhem a canônica (a mais antiga; empate pelo menor ID), e quem perdeu move a *própria* pasta recém-criada para a lixeira, mas só se ela estiver vazia.
+3. Se nenhuma pasta existe, ele **cria** uma e lista de novo. Se outro dispositivo criou uma ao mesmo tempo, as duas escolhem a canônica (a mais antiga; empate pelo menor ID), e quem perdeu libera a *própria* pasta recém-criada, se não houver nada do app nela (nunca a exclui: seção 10.5).
 
 ### Duplicatas: o que é garantido e o que não é
 
@@ -287,8 +287,9 @@ O documento é sempre o texto Markdown, salvo e sincronizado como foi escrito. N
 ### 9.1 Formato e nome do arquivo (`features/notes/noteRules.ts`)
 
 - `Note.format` é opcional e não indexado, então **não houve mudança de versão do Dexie nem migração**. Campo ausente significa texto simples. Registros antigos não são regravados para recebê-lo.
-- Toda nota nova é `markdown` (`.md`, `text/markdown`). Nenhuma nota muda de formato sozinha. **Duplicar** cria uma nota `.md` independente com o mesmo conteúdo.
+- Toda nota nova é `markdown` (`.md`, `text/markdown`). Nenhuma nota muda de formato sozinha. **Duplicar** cria uma nota independente com o mesmo conteúdo e o mesmo tipo de arquivo: o sufixo entra antes da extensão (`nota.markdown` → `nota (cópia).markdown`; sem extensão, continua sem). O campo opcional `newFileExtension` guarda a extensão até o arquivo existir no Drive; depois vale o nome do arquivo.
 - Um arquivo que já está no Drive mantém a extensão exata que tem (`.txt`, `.MD`, `.markdown` ou nenhuma). O nome só é enviado quando o usuário renomeia a nota.
+- **Nome na tela** (`features/notes/displayName.ts`): a interface mostra o nome sem extensão, por `nameOf()` do workspace. É só exibição: nada disso é gravado nem enviado, e o arquivo continua usando `toFileName()`. A exceção são notas da mesma pasta que ficariam com nomes visíveis iguais (`a.txt` e `a.md`): só elas mostram o nome do arquivo. Confirmar **Renomear** sem mudar o texto não grava nada.
 - `identifyFile()` decide o formato de um arquivo do Drive pela extensão, depois pelo tipo MIME e por fim pelo que já se sabia dele. Ele também reconhece `x.md.txt`, nome que uma versão antiga do app gera ao editar uma nota `.md` (seção 9.7).
 - Quebras de linha: um documento todo em CRLF é editado com `\n` e salvo de novo em CRLF (`utils/eol.ts`).
 
@@ -383,6 +384,7 @@ interface Folder {
 - **Toda nota nova nasce na raiz**, exceto a criada por **Novo arquivo** no menu de uma pasta. A regra da raiz vale também para cópias ("Duplicar", "Manter as duas") e versões restauradas como nota nova. Desfazer uma exclusão devolve a nota à pasta dela, se ainda existir.
 - **Novo arquivo** usa o mesmo fluxo de criação, com a pasta de destino. A nota pertence à conta da pasta, como uma subpasta: dentro de uma pasta só local, ela também fica só local. Se a pasta foi excluída nesse meio-tempo, a nota vai para a raiz.
 - Pastas não são selecionáveis: clicar na linha só abre ou fecha. **Nova pasta** cria na raiz; **Nova subpasta**, no menu, dentro da pasta.
+- A raiz não tem linha própria na lista. Ela é o destino de soltar na área vazia, sobre uma nota da raiz ou na faixa que aparece embaixo durante o arraste. As folgas entre linhas e as margens não são destino. Pastas abertas só por pairar voltam a fechar, exceto no caminho até onde o item foi solto.
 - Mover muda só o lugar: ID, texto, data de edição, histórico e arquivo do Drive continuam os mesmos.
 - Recusados: mover uma pasta para ela mesma ou para uma descendente, nome repetido no destino, pasta de outra conta.
 - Uma nota que sincroniza, ao entrar numa pasta só local, faz essa pasta (e as de cima) sincronizar também. O contrário não acontece: uma nota local continua local dentro de uma pasta sincronizada.
@@ -416,9 +418,15 @@ A busca do Drive pode demorar a refletir mudanças. Por isso uma pasta ou nota q
 
 ### 10.5 Exclusão
 
+**O app nunca manda uma pasta para a lixeira.** Isso levaria junto tudo o que há nela, e com o escopo `drive.file` não há como saber o que é "tudo": arquivos de outros programas ficam fora de toda listagem, sem nenhum sinal (`incompleteSearch` e `nextPageToken` só dizem se a busca terminou, e `canTrashChildren` só existe em drives compartilhados). Uma listagem vazia não prova que a pasta está vazia. Ver e listar tudo exigiria `drive` ou `drive.metadata.readonly`, escopos restritos, com verificação do Google e acesso aos dados de todo o Drive do usuário.
+
+Em vez disso, a pasta é **liberada**: só o marcador privado muda (`drivepad: 'folder'` → `'released'`). Ela continua no Drive com o que tiver dentro e some do app em todos os dispositivos.
+
 1. Numa transação local, as notas da pasta e das subpastas vão para a raiz e as pastas viram tombstones.
-2. No Drive, as notas saem primeiro. Cada pasta só vai para a **lixeira** depois de o app conferir que está vazia. Se algo falhar no meio, a próxima sincronização continua de onde parou.
-3. Se uma nota entrar entre a conferência e a exclusão, ela é tirada da lixeira e vai para a raiz. O mesmo vale quando alguém manda uma pasta para a lixeira pelo site do Drive: **excluir uma pasta nunca exclui notas**. Uma nota mandada sozinha para a lixeira continua sendo uma exclusão.
+2. No Drive, as notas e subpastas saem primeiro, de dentro para fora. Enquanto houver uma nota ou subpasta do app lá dentro, a pasta não é liberada. Se algo falhar no meio, a próxima sincronização continua de onde parou. Uma listagem incompleta é um erro, nunca uma lista vazia.
+3. O que outro dispositivo puser na pasta nesse instante conta como estando na raiz, e a próxima sincronização o leva para lá (`leaveReleased`).
+4. Se alguém mandar uma pasta com notas para a lixeira pelo site do Drive, ela é tirada de lá, as notas vão para a raiz e a pasta é liberada: **excluir uma pasta nunca exclui notas**. Uma nota mandada sozinha para a lixeira continua sendo uma exclusão.
+5. Pastas **DrivePad** duplicadas (dois dispositivos criando ao mesmo tempo) seguem a mesma regra: são liberadas, não excluídas.
 
 ### 10.6 Interface
 
@@ -428,7 +436,8 @@ A busca do Drive pode demorar a refletir mudanças. Por isso uma pasta ou nota q
 
 ### 10.7 Limitações
 
-- **Pastas e arquivos criados à mão no Drive não aparecem** (escopo `drive.file`). Um arquivo de outro programa dentro de uma pasta do DrivePad também é invisível para o app: a pasta pode parecer vazia e ir para a lixeira com ele. É recuperável por 30 dias.
+- **Pastas e arquivos criados à mão no Drive não aparecem** (escopo `drive.file`). Por isso pastas excluídas no app ficam no Drive (seção 10.5), e o usuário as remove por lá se quiser.
+- **Versões anteriores do app ainda mandam pastas para a lixeira.** Atualize todos os dispositivos.
 - **Versões anteriores do app não conhecem subpastas.** Num dispositivo desatualizado, notas que foram para uma pasta aparecem como removidas (com cópia em Versões guardadas). Os arquivos do Drive não são tocados, e as notas voltam quando o dispositivo é atualizado. Atualize todos os dispositivos antes de organizar em pastas.
 - O Drive não tem escrita condicional. Dois dispositivos mudando a mesma pasta no mesmo instante podem levar mais de uma sincronização para concordar. Não é uma consistência instantânea.
 - Uma nota em conflito dentro de uma pasta excluída segura a remoção da pasta no Drive até o conflito ser resolvido.

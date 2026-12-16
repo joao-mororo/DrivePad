@@ -1,7 +1,7 @@
 import type { AccountsRepository } from '@/services/storage/accountsRepository'
 import type { DriveFile } from '@/types/google'
 import { originLock, type WithLock } from '@/utils/lock'
-import { isAppFolder, type DriveApi } from './driveClient'
+import { isAppFolder, isReleased, type DriveApi } from './driveClient'
 import { AuthRequiredError, DriveApiError, type DriveErrorKind } from './driveErrors'
 
 /**
@@ -81,7 +81,8 @@ interface Deps {
  * that its ID is stored locally, associated with that account.
  */
 export function createAppFolderService({ drive, accounts, withLock = originLock }: Deps) {
-  const isEmpty = async (folderId: string) => (await drive.listChildren(folderId, { pageSize: 1 })).length === 0
+  /** Nothing of the app in it. There may be files of other programs, which the app cannot see. */
+  const isEmpty = async (folderId: string) => (await drive.listChildren(folderId)).every(isReleased)
 
   async function resolve(accountId: string): Promise<AppFolderResult> {
     const account = await accounts.get(accountId)
@@ -131,9 +132,9 @@ export function createAppFolderService({ drive, accounts, withLock = originLock 
     const canonical = pickCanonicalFolder([created, ...after])
     let duplicates = after.filter((f) => f.id !== canonical.id).map((f) => f.id)
     if (canonical.id !== created.id) {
-      // We lost the race. Our folder was created a moment ago; trash it only if still empty.
+      // We lost the race. Our folder was created a moment ago; let go of it, if still empty.
       try {
-        if (await isEmpty(created.id)) await drive.trash(created.id)
+        if (await isEmpty(created.id)) await drive.releaseFolder(created.id)
         else duplicates = [...duplicates, created.id]
       } catch {
         duplicates = [...duplicates, created.id]

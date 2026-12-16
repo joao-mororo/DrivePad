@@ -18,6 +18,13 @@ export const NOTE_MIME_TYPE = 'text/plain'
 /** Private marker on every folder created inside DrivePad, and the key linking it to the local folder UUID. */
 export const SUBFOLDER_MARKER = { key: 'drivepad', value: 'folder' } as const
 export const FOLDER_ID_KEY = 'drivepadFolderId'
+/**
+ * Marker of a folder the app let go of. DrivePad never sends a folder to the
+ * trash: that takes everything inside, and with the `drive.file` scope files
+ * from other programs are left out of every listing, with no sign that they
+ * exist. So a deleted folder stays in Drive as an ordinary one.
+ */
+export const RELEASED_MARKER = { key: 'drivepad', value: 'released' } as const
 const DRIVE_UPLOAD = 'https://www.googleapis.com/upload/drive/v3'
 
 const FILE_FIELDS = 'id,name,mimeType,createdTime,modifiedTime,trashed,explicitlyTrashed,parents,md5Checksum,version,appProperties'
@@ -30,7 +37,8 @@ export interface DriveMove {
 
 export interface FolderChanges {
   name?: string
-  trashed?: boolean
+  /** Only out of the trash, never into it (see RELEASED_MARKER). */
+  trashed?: false
   move?: DriveMove
 }
 
@@ -55,10 +63,13 @@ export interface DriveApi {
   createAppFolder(): Promise<DriveFile>
   /** Metadata of a file by ID, or null if it does not exist / is not accessible. */
   getFile(id: string): Promise<DriveFile | null>
-  /** Non-trashed children of a folder. */
-  listChildren(folderId: string, options?: { pageSize?: number }): Promise<DriveFile[]>
-  /** Moves a file to the trash (recoverable for 30 days). */
-  trash(id: string): Promise<void>
+  /**
+   * Non-trashed children of a folder THAT THE APP CAN SEE. An empty list does
+   * not mean an empty folder: files from other programs are never in it.
+   */
+  listChildren(folderId: string): Promise<DriveFile[]>
+  /** Stops managing a folder: it stays in Drive, with whatever it has, and is no longer part of DrivePad. */
+  releaseFolder(id: string): Promise<DriveFile>
 
   // --- Note files: always scoped to a folder ID ---
   /** Every file directly in those folders, trashed ones included (needed to see remote deletions). */
@@ -72,9 +83,9 @@ export interface DriveApi {
   moveFile(fileId: string, fromFolderId: string, toFolderId: string): Promise<DriveFile>
 
   // --- Folders inside DrivePad ---
-  /** Every folder created by DrivePad for this account, wherever it is now, trashed ones included. */
+  /** Every folder created by DrivePad for this account, wherever it is now, trashed and released ones included. */
   listSubfolders(): Promise<DriveFile[]>
-  /** Drive folders of one local folder (more than one only after a lost response). */
+  /** Drive folders of one local folder, released ones excluded (more than one only after a lost response). */
   findSubfolders(folderId: string): Promise<DriveFile[]>
   createSubfolder(parentId: string, folder: { folderId: string; name: string }): Promise<DriveFile>
   updateFolder(id: string, changes: FolderChanges): Promise<DriveFile>
@@ -97,11 +108,13 @@ function assertUuid(id: string): string {
 export const folderFilesQuery = (folderIds: readonly string[]) =>
   folderIds.map((id) => `'${assertDriveId(id)}' in parents`).join(' or ')
 
+const hasMarker = ({ key, value }: { key: string; value: string }) => `appProperties has { key='${key}' and value='${value}' }`
+
 export const subfoldersQuery = () =>
-  `mimeType = '${FOLDER_MIME_TYPE}' and appProperties has { key='${SUBFOLDER_MARKER.key}' and value='${SUBFOLDER_MARKER.value}' }`
+  `mimeType = '${FOLDER_MIME_TYPE}' and (${hasMarker(SUBFOLDER_MARKER)} or ${hasMarker(RELEASED_MARKER)})`
 
 export const subfolderQuery = (folderId: string) =>
-  `mimeType = '${FOLDER_MIME_TYPE}' and appProperties has { key='${FOLDER_ID_KEY}' and value='${assertUuid(folderId)}' }`
+  `mimeType = '${FOLDER_MIME_TYPE}' and appProperties has { key='${FOLDER_ID_KEY}' and value='${assertUuid(folderId)}' } and ${hasMarker(SUBFOLDER_MARKER)}`
 
 /** Folders per listing request: keeps the query well under URL limits. */
 const FOLDERS_PER_QUERY = 40
@@ -131,6 +144,10 @@ export function isAppFolder(file: DriveFile): boolean {
 
 export function isSubfolder(file: DriveFile): boolean {
   return file.mimeType === FOLDER_MIME_TYPE && file.appProperties?.[SUBFOLDER_MARKER.key] === SUBFOLDER_MARKER.value
+}
+
+export function isReleased(file: DriveFile): boolean {
+  return file.mimeType === FOLDER_MIME_TYPE && file.appProperties?.[RELEASED_MARKER.key] === RELEASED_MARKER.value
 }
 
 export const appFolderQuery = () =>
@@ -216,12 +233,14 @@ export function createDriveClient({ getAccessToken, onTokenRejected, fetch: fetc
         q,
         spaces: 'drive',
         pageSize: String(pageSize),
-        fields: `nextPageToken,files(${FILE_FIELDS})`,
+        fields: `nextPageToken,incompleteSearch,files(${FILE_FIELDS})`,
         orderBy: 'createdTime',
       })
       if (pageToken) params.set('pageToken', pageToken)
-      const page = await request<{ files?: DriveFile[]; nextPageToken?: string }>(`/files?${params}`)
-      files.push(...(page.files ?? []))
+      const page = await request<{ files?: DriveFile[]; nextPageToken?: string; incompleteSearch?: boolean }>(`/files?${params}`)
+      // Half an answer must never be taken for "nothing there": the operation fails and is tried again.
+      if (!Array.isArray(page?.files) || page.incompleteSearch) throw new DriveApiError('server', 0, 'Listagem incompleta do Google Drive')
+      files.push(...page.files)
       pageToken = page.nextPageToken
     } while (pageToken)
     return files
@@ -256,24 +275,14 @@ export function createDriveClient({ getAccessToken, onTokenRejected, fetch: fetc
       }
     },
 
-    async listChildren(folderId, options) {
-      if (options?.pageSize) {
-        const params = new URLSearchParams({
-          q: childrenQuery(folderId),
-          spaces: 'drive',
-          pageSize: String(options.pageSize),
-          fields: `files(${FILE_FIELDS})`,
-        })
-        const page = await request<{ files?: DriveFile[] }>(`/files?${params}`)
-        return page.files ?? []
-      }
+    async listChildren(folderId) {
       return list(childrenQuery(folderId))
     },
 
-    async trash(id) {
-      await request<DriveFile>(`/files/${assertDriveId(id)}?fields=id`, {
+    async releaseFolder(id) {
+      return request<DriveFile>(`/files/${assertDriveId(id)}?fields=${FILE_FIELDS}`, {
         method: 'PATCH',
-        body: JSON.stringify({ trashed: true }),
+        body: JSON.stringify({ appProperties: { [RELEASED_MARKER.key]: RELEASED_MARKER.value } }),
       })
     },
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { toast } from 'sonner'
 import type { EditorHandle, SaveState } from '@/app/providers/WorkspaceProvider'
 import type { EditorSurface } from '@/editor/surface'
+import { displayTitle } from '@/features/notes/displayName'
 import { notesRepository } from '@/services/storage/notesRepository'
 import type { Note } from '@/types/note'
 import { debounce } from '@/utils/debounce'
@@ -104,7 +105,7 @@ export function useEditorSession({
           id = rescued.id
           activateRef.current(rescued.id)
           toast.warning('Esta anotação foi excluída em outra janela.', {
-            description: `Suas alterações foram mantidas em "${rescued.title}".`,
+            description: `Suas alterações foram mantidas em "${displayTitle(rescued.title)}".`,
           })
         }
         baseContent.current.set(id, content)

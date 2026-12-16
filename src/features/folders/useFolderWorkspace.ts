@@ -8,7 +8,8 @@ import { settingsRepository } from '@/services/storage/settingsRepository'
 import type { Folder } from '@/types/folder'
 import type { DriveAccount } from '@/types/google'
 import type { Preferences } from '@/types/settings'
-import { ancestryOf, byId, folderIdOf, folderPath, ROOT_LABEL, type FolderResult } from './folderRules'
+import { displayTitle } from '@/features/notes/displayName'
+import { ancestryOf, byId, folderIdOf, folderPath, ROOT_LABEL, subtreeIds, type FolderResult } from './folderRules'
 
 export interface MovableItem {
   type: 'note' | 'folder'
@@ -91,7 +92,7 @@ export function useFolderWorkspace(accountId: string | null, preferences: Prefer
       if (!item) return
       const from = 'parentId' in item ? item.parentId : folderIdOf(item)
       if (!(await attempt(targetId))) return
-      const name = 'name' in item ? item.name : item.title
+      const name = 'name' in item ? item.name : displayTitle(item.title)
       toast(targetId === null ? `"${name}" foi movida para a raiz.` : `"${name}" foi movida para ${folderPath(map, targetId)}.`, {
         duration: 8000,
         action: { label: 'Desfazer', onClick: () => void attempt(from) },
@@ -104,16 +105,19 @@ export function useFolderWorkspace(accountId: string | null, preferences: Prefer
     async (id: string) => {
       try {
         const name = map.get(id)?.name ?? 'Pasta'
+        const inDrive = subtreeIds([...map.values()], id).some((i) => (map.get(i)?.driveFolderId ?? null) !== null)
         const removed = await foldersRepository.remove(id)
         if (!removed) return
         setExpanded([id], false)
         toast(`A pasta "${name}" foi excluída.`, {
           description:
-            removed.notes === 0
-              ? undefined
-              : removed.notes === 1
-                ? `A anotação dela está na ${ROOT_LABEL.toLowerCase()}.`
-                : `As ${removed.notes} anotações dela estão na ${ROOT_LABEL.toLowerCase()}.`,
+            [
+              removed.notes === 1 && `A anotação dela está na ${ROOT_LABEL.toLowerCase()}.`,
+              removed.notes > 1 && `As ${removed.notes} anotações dela estão na ${ROOT_LABEL.toLowerCase()}.`,
+              inDrive && 'A pasta continua no Google Drive, sem as anotações.',
+            ]
+              .filter(Boolean)
+              .join(' ') || undefined,
         })
       } catch (error) {
         reportStorageError('Não foi possível excluir a pasta.', error)

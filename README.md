@@ -64,9 +64,11 @@ O Chrome não permite que páginas interceptem Ctrl+N em uma aba comum; por isso
 
 - Clique na linha de uma pasta para abrir ou fechar.
 - **Nova pasta** e **Nova anotação** (no topo da lista ou em *Arquivo*) criam na raiz. Para criar dentro de uma pasta, use **Novo arquivo** ou **Nova subpasta** no menu dela (botão direito ou `…`).
+- Para tirar algo de uma pasta, arraste até uma área vazia da lista, uma anotação fora de pastas ou a faixa que aparece embaixo durante o arraste.
 - Arraste anotações e pastas, ou use **Mover para…** no menu de cada uma. No celular, use o menu.
 - Na lista: setas para navegar, abrir e fechar pastas; F2 renomeia; Del exclui; o botão direito abre o menu.
-- Excluir uma pasta não exclui anotações: elas voltam para a raiz.
+- Excluir uma pasta não exclui anotações: elas voltam para a raiz. No Google Drive, a pasta **não** é excluída: ela fica lá, sem as anotações, e deixa de fazer parte do DrivePad. O app só enxerga os arquivos que criou e não tem como garantir que não há outros dentro dela. Para excluí-la, confira o conteúdo no site do Drive.
+- **Duplicar** mantém o tipo do arquivo: `nota.md` vira `nota (cópia).md`, e `nota.txt` vira `nota (cópia).txt`. A cópia fica na raiz.
 - No Google Drive, são pastas de verdade dentro de **DrivePad**. Pastas criadas à mão no Drive não aparecem no app.
 
 ## Estrutura

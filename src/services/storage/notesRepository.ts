@@ -7,6 +7,7 @@ import {
   uniqueTitle,
   validateTitle,
 } from '@/features/notes/noteRules'
+import { copyOf, takenNames } from '@/features/notes/displayName'
 import type { Note, NoteFormat } from '@/types/note'
 import { folderIdOf, noteMoveError, byId, type FolderResult } from '@/features/folders/folderRules'
 import { liveFolders, linkFolderChain } from './foldersRepository'
@@ -51,18 +52,26 @@ export function createNotesRepository(database: DrivePadDatabase, now: Clock = D
      * belongs to the folder's account; if the folder is gone meanwhile, it goes to the root.
      */
     async create(
-      input: { title?: string; content?: string; accountId?: string | null; format?: NoteFormat; folderId?: string | null } = {},
+      input: {
+        title?: string
+        content?: string
+        accountId?: string | null
+        format?: NoteFormat
+        folderId?: string | null
+        newFileExtension?: string
+      } = {},
     ): Promise<Note> {
       return rw(async () => {
         const timestamp = now()
         const format = input.format ?? DEFAULT_FORMAT
-        const title = uniqueTitle(input.title ?? DEFAULT_TITLE, await activeTitles(), format)
+        const title = uniqueTitle(input.title ?? DEFAULT_TITLE, takenNames(await activeTitles()), format)
         const folder = input.folderId ? (await liveFolders(database)).find((f) => f.id === input.folderId) : undefined
         const note: Note = {
           id: crypto.randomUUID(),
           title,
           content: input.content ?? '',
           format,
+          ...(input.newFileExtension === undefined ? {} : { newFileExtension: input.newFileExtension }),
           createdAt: timestamp,
           updatedAt: timestamp,
           deletedAt: null,
@@ -145,13 +154,14 @@ export function createNotesRepository(database: DrivePadDatabase, now: Clock = D
     },
 
     /**
-     * A new, independent Markdown note with the same text and account. The
-     * original is only read; nothing links the two (not even in Drive).
+     * A new, independent note with the same text, account and kind of file
+     * (`nota.markdown` → `nota (cópia).markdown`), in the root. The original is
+     * only read; nothing links the two (not even in Drive).
      */
     async duplicate(id: string): Promise<Note | null> {
       const source = await database.notes.get(id)
       if (!source || source.deletedAt !== null) return null
-      return this.create({ title: `${source.title} (cópia)`, content: source.content, accountId: source.accountId })
+      return this.create({ ...copyOf(source), content: source.content, accountId: source.accountId })
     },
 
     /** Logical deletion (tombstone). The content is kept until the deletion is synced. */

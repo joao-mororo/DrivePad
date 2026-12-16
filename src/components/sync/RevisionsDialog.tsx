@@ -4,6 +4,7 @@ import { toast } from 'sonner'
 import { useWorkspace } from '@/app/providers/WorkspaceProvider'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { displayTitle } from '@/features/notes/displayName'
 import { cn } from '@/lib/utils'
 import { conflictResolver } from '@/services/sync'
 import type { NoteRevision } from '@/types/note'
@@ -37,7 +38,7 @@ export function RevisionsDialog() {
     setBusy(true)
     try {
       const note = await conflictResolver.restoreRevision(revision.id!)
-      toast.success(`Versão restaurada como “${note.title}”.`)
+      toast.success(`Versão restaurada como “${displayTitle(note.title)}”.`)
       setDialog(null)
       openNote(note.id)
     } catch (error) {
@@ -75,7 +76,7 @@ export function RevisionsDialog() {
                       r.id === selected?.id && 'bg-accent',
                     )}
                   >
-                    <span className="truncate text-sm">{r.title}</span>
+                    <span className="truncate text-sm">{displayTitle(r.title)}</span>
                     <span className="truncate text-xs text-muted-foreground">
                       {formatFull(r.createdAt)} · {SOURCES[r.source]}
                     </span>
@@ -89,7 +90,7 @@ export function RevisionsDialog() {
                 <textarea
                   readOnly
                   value={selected.content}
-                  aria-label={`Conteúdo de ${selected.title}`}
+                  aria-label={`Conteúdo de ${displayTitle(selected.title)}`}
                   className="h-64 resize-none rounded-md border bg-editor p-2 font-mono text-xs leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 />
               </div>

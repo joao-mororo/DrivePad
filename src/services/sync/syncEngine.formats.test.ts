@@ -126,16 +126,43 @@ describe('Markdown documents', () => {
     expect(drive.noteFile(note.id)?.content).toContain('- [x] pão')
   })
 
-  it('duplicating, even an old .txt, creates an independent .md and leaves the original alone', async () => {
+  it('duplicating creates an independent file of the same kind and leaves the original alone', async () => {
     const { note, fileId } = await legacyNote('Diário.txt', 'texto')
     const copy = (await laptop.notes.duplicate(note.id))!
     const second = (await laptop.notes.duplicate(note.id))!
-    expect(copy).toMatchObject({ title: 'Diário (cópia)', content: 'texto', format: 'markdown', accountId: 'alice', driveFileId: null })
+    expect(copy).toMatchObject({ title: 'Diário (cópia)', content: 'texto', format: 'text', accountId: 'alice', driveFileId: null })
     expect(second.title).toBe('Diário (cópia) 2')
     await laptop.sync()
-    expect(drive.noteFile(copy.id)?.name).toBe('Diário (cópia).md')
+    expect(drive.noteFile(copy.id)?.name).toBe('Diário (cópia).txt')
+    expect(drive.noteFile(second.id)?.name).toBe('Diário (cópia) 2.txt')
     expect(drive.files.get(fileId)).toMatchObject({ name: 'Diário.txt', content: 'texto' })
     expect(await laptop.note(note.id)).toEqual(note)
+  })
+
+  it.each([
+    ['nota.md', 'nota (cópia).md'],
+    ['nota.txt', 'nota (cópia).txt'],
+    ['nota.markdown', 'nota (cópia).markdown'],
+    ['Nota.MD', 'Nota (cópia).MD'],
+    ['nota', 'nota (cópia)'],
+    ['nota.md.txt', 'nota (cópia).txt'],
+  ])('a copy of %s is %s, in the root and from a folder, also on the other device', async (name, expected) => {
+    const { note, fileId } = await legacyNote(name, 'texto')
+    const before = { ...drive.files.get(fileId)! }
+    const first = (await laptop.notes.duplicate(note.id))!
+    expect(`${first.title}`).not.toMatch(/\.(md|txt|markdown)/i)
+    await laptop.notes.move(note.id, await laptop.folder('Pasta'))
+    const second = (await laptop.notes.duplicate(note.id))!
+    expect([first.folderId, second.folderId]).toEqual([null, null])
+    await laptop.sync()
+    expect(drive.noteFile(first.id)?.name).toBe(expected)
+    expect(drive.noteFile(second.id)?.name).toBe(expected.replace('(cópia)', '(cópia) 2'))
+    expect(drive.files.get(fileId)).toMatchObject({ name, id: before.id, content: before.content, md5Checksum: before.md5Checksum })
+    await phone.sync()
+    expect(await phone.note(first.id)).toMatchObject({ title: first.title, format: first.format, content: 'texto' })
+    await phone.sync()
+    await laptop.sync()
+    expect(drive.noteFile(first.id)?.name).toBe(expected)
   })
 
   it('conflicts keep both texts, and every copy keeps the format', async () => {
@@ -207,7 +234,7 @@ describe('recognizing .md notes recorded as plain text by an earlier version', (
     const before = (await laptop.note(note.id))!
     return { id: note.id, fileId, before, file: { ...drive.files.get(fileId)! } }
   }
-  const writes = () => ['createNoteFile', 'updateNoteFile', 'trash', 'moveFile'].reduce((n, m) => n + drive.count(m as 'trash'), 0)
+  const writes = () => ['createNoteFile', 'updateNoteFile', 'releaseFolder', 'moveFile'].reduce((n, m) => n + drive.count(m as 'moveFile'), 0)
   const recognized = { format: 'markdown', title: 'Plano', syncedTitle: 'Plano' } as const
 
   it('1. downloaded for the first time by an updated device', async () => {

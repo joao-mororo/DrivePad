@@ -16,7 +16,6 @@ import {
   MenubarTrigger,
 } from '@/components/ui/menubar'
 import { useGoogleAccount } from '@/features/authentication/useGoogleAccount'
-import { extensionOf } from '@/features/notes/noteRules'
 import { useSettings } from '@/features/settings/useSettings'
 import { useSyncScheduler } from '@/features/sync/useSync'
 import { syncScheduler } from '@/services/sync'
@@ -56,7 +55,7 @@ export function AppMenu() {
             Salvar <MenubarShortcut>{shortcut('Mod', 'S')}</MenubarShortcut>
           </MenubarItem>
           <MenubarItem disabled={!hasNote} onSelect={() => void ws.downloadActive()}>
-            Baixar {ws.activeNote ? extensionOf(ws.activeNote) || 'arquivo' : ''}
+            Baixar arquivo
           </MenubarItem>
           <MenubarSeparator />
           <MenubarItem
