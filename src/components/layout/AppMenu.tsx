@@ -21,18 +21,25 @@ import { useSyncScheduler } from '@/features/sync/useSync'
 import { syncScheduler } from '@/services/sync'
 import { appInstall } from '@/services/pwa/install'
 import { useSyncExternalStore } from 'react'
+import { toast } from 'sonner'
 import * as editor from '@/lib/editorCommands'
 import { settingsRepository } from '@/services/storage/settingsRepository'
-import { DEFAULT_SETTINGS, type ThemePreference } from '@/types/settings'
+import { DEFAULT_SETTINGS, type ThemePreference, type TreeIndicator } from '@/types/settings'
 import { setFontSize } from '@/features/settings/settingsActions'
 import { shortcut } from '@/utils/platform'
 import { notepadTimestamp } from '@/utils/text'
+
+async function setTreeIndicator(indicator: TreeIndicator, shown: boolean) {
+  if (!(await settingsRepository.setTreeIndicator(indicator, shown))) {
+    toast('A lista precisa mostrar ícones ou setas. Ative a outra opção antes de desativar esta.', { id: 'tree-indicators' })
+  }
+}
 
 export function AppMenu() {
   const ws = useWorkspace()
   const { settings } = useSettings()
   const { preference, setTheme } = useTheme()
-  const { editorMode, wordWrap, showStatusBar, fontSize } = settings.preferences
+  const { editorMode, wordWrap, showStatusBar, showTreeIcons, showTreeArrows, fontSize } = settings.preferences
   const surface = () => ws.editorRef.current?.surface ?? null
   const hasNote = ws.activeNote !== null
   const { state: account } = useGoogleAccount()
@@ -146,6 +153,12 @@ export function AppMenu() {
         <MenubarContent>
           <MenubarCheckboxItem checked={ws.sidebarOpen} onCheckedChange={(v) => ws.setSidebarOpen(v)}>
             Painel de anotações <MenubarShortcut>{shortcut('Mod', 'B')}</MenubarShortcut>
+          </MenubarCheckboxItem>
+          <MenubarCheckboxItem checked={showTreeIcons} onCheckedChange={(v) => void setTreeIndicator('showTreeIcons', v)}>
+            Mostrar ícones
+          </MenubarCheckboxItem>
+          <MenubarCheckboxItem checked={showTreeArrows} onCheckedChange={(v) => void setTreeIndicator('showTreeArrows', v)}>
+            Mostrar setas
           </MenubarCheckboxItem>
           <MenubarCheckboxItem
             checked={showStatusBar}

@@ -49,7 +49,7 @@ const noteIn = async (title: string, folderId: string | null = null) => {
   return id
 }
 const rowEls = () => [...document.querySelectorAll<HTMLElement>('nav [data-row]')]
-const nameOf = (el: HTMLElement) => el.getAttribute('aria-label')?.replace(/^Pasta (.*), .*$/, '$1') ?? el.querySelector('span')!.textContent!
+const nameOf = (el: HTMLElement) => el.getAttribute('aria-label')?.replace(/^Pasta (.*), .*$/, '$1') ?? el.querySelector('span[title]')!.textContent!
 /** The list itself: its empty area is the root. */
 const rootArea = () => document.querySelector('nav ul ~ [data-drop-folder=""]')!
 const isOpen = (name: string) => row(name).getAttribute('aria-expanded') === 'true'
@@ -141,6 +141,7 @@ describe('tree', () => {
   it('a click anywhere on the row opens and closes it, at the first click, arrow included', async () => {
     await folder('A')
     await noteIn('n')
+    await settingsRepository.setTreeIndicator('showTreeArrows', true)
     await render()
     for (const target of [() => row('A'), () => row('A').querySelector('svg')!.parentElement!, () => row('A').querySelector('[title=A]')!]) {
       await click(target())
@@ -195,6 +196,36 @@ describe('tree', () => {
     expect(row('uma').textContent).toBe('uma')
     expect(row('uma').querySelector('time')).toBeNull()
     expect(row('uma').className).toContain('h-8')
+  })
+
+  it('each level moves the whole row, the same for folders and notes, up to a limit', async () => {
+    const ids: string[] = []
+    for (let i = 1; i <= 10; i++) {
+      ids.push(await folder(`P${i}`, ids.at(-1) ?? null))
+      await noteIn(`n${i}`, ids.at(-1))
+    }
+    await noteIn('solta')
+    await settingsRepository.setFoldersExpanded(ids, true)
+    await render()
+    await waitFor(() => rows().includes('n10'), 'everything open')
+    const left = (name: string) => parseInt(row(name).style.paddingLeft)
+    const levels = (prefix: string) => ids.map((_, i) => left(`${prefix}${i + 1}`))
+    const steps = [0, 14, 28, 42, 56, 62, 68, 74, 80, 80]
+    expect(levels('P')).toEqual(steps.map((s) => 6 + s))
+    // Siblings start together, with nothing set aside for arrows that are not there.
+    const siblings = (arrow: number) => {
+      expect(left('solta')).toBe(left('P1') + arrow)
+      expect(levels('n').slice(0, -1)).toEqual(levels('P').slice(1).map((p) => p + arrow))
+    }
+    siblings(0)
+    // With arrows, notes line up with what comes after the arrow (20px and the gap).
+    await act(async () => void (await settingsRepository.setTreeIndicator('showTreeArrows', true)))
+    await waitFor(() => row('P1').querySelector('.lucide-chevron-right'), 'the arrows')
+    siblings(26)
+    expect(levels('P')).toEqual(steps.map((s) => 6 + s))
+    // The title never moves on its own.
+    expect(rowEls().every((r) => !r.querySelector<HTMLElement>('[title]')!.getAttribute('style'))).toBe(true)
+    expect(row('n2').querySelector('[title]')!.getAttribute('title')).toBe('P1 / P2 / n2')
   })
 
   it('each note has one file icon, and keeps its own state icon', async () => {
@@ -253,6 +284,53 @@ describe('tree', () => {
     await waitFor(() => ws.notes!.some((n) => n.content === 'mudou'), 'the new text')
     observer.disconnect()
     expect([...changed]).toEqual([])
+  })
+})
+
+describe.each([
+  ['icons', true, false],
+  ['icons and arrows', true, true],
+  ['arrows', false, true],
+])('showing %s', (_, icons, arrows) => {
+  const has = (name: string, icon: string) => row(name).querySelector(`svg.lucide-${icon}`) !== null
+
+  it('draws only that, changes without reloading, and everything works the same', async () => {
+    const a = await folder('A')
+    await folder('Vazia')
+    const id = await noteIn('n')
+    await render()
+    await act(async () => {
+      // Through the state with both, the way that is always allowed.
+      for (const key of ['showTreeIcons', 'showTreeArrows'] as const) await settingsRepository.setTreeIndicator(key, true)
+      await settingsRepository.setTreeIndicator('showTreeIcons', icons)
+      await settingsRepository.setTreeIndicator('showTreeArrows', arrows)
+    })
+    await waitFor(() => has('A', 'chevron-right') === arrows && has('n', 'file-text') === icons, 'the new look')
+    expect([has('A', 'folder'), has('Vazia', 'folder'), has('n', 'chevron-right')]).toEqual([icons, icons, false])
+    expect(row('Vazia').querySelectorAll('svg')).toHaveLength(Number(icons) + Number(arrows))
+    await click(row('A'))
+    await waitFor(() => isOpen('A'), 'it to open')
+    expect(has('A', 'folder-open')).toBe(icons)
+    await press(row('A'), 'ArrowLeft')
+    await waitFor(() => !isOpen('A'), 'it to close')
+    expect(await dragTo(row('n'), row('A'))).toEqual({ accepted: true, status: 'Mover para A' })
+    await waitFor(async () => (await notesRepository.get(id))!.folderId === a, 'the move')
+  })
+
+  it('a closed folder shows that the open note is in it', async () => {
+    await settingsRepository.setTreeIndicator('showTreeArrows', true)
+    await settingsRepository.setTreeIndicator('showTreeIcons', icons)
+    await settingsRepository.setTreeIndicator('showTreeArrows', arrows)
+    const id = await noteIn('dentro', await folder('A'))
+    await folder('B')
+    await render()
+    await act(async () => ws.openNote(id))
+    await waitFor(() => isOpen('A'), 'it to open')
+    await click(row('A'))
+    await waitFor(() => !isOpen('A'), 'it to close')
+    expect(row('A').querySelectorAll('.text-primary')).toHaveLength(1)
+    expect(row('A').querySelector('.text-primary')!.tagName).toBe(icons ? 'svg' : 'SPAN')
+    expect(row('B').querySelector('.text-primary')).toBeNull()
   })
 })
 

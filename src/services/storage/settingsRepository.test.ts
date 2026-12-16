@@ -64,3 +64,40 @@ describe('editing mode', () => {
     expect(await stored()).toBe(editorMode)
   })
 })
+
+describe('sidebar indicators', () => {
+  const shown = async () => {
+    const { showTreeIcons, showTreeArrows } = (await createSettingsRepository(database).load()).preferences
+    return [showTreeIcons, showTreeArrows]
+  }
+
+  it('icons without arrows by default, also for who already had settings, which stay', async () => {
+    expect(await shown()).toEqual([true, false])
+    const { showTreeIcons: _, showTreeArrows: __, ...before } = { ...DEFAULT_SETTINGS.preferences, fontSize: 18, expandedFolders: ['a'] }
+    await database.settings.put({ id: 'app', theme: 'dark', preferences: before } as never)
+    expect(await shown()).toEqual([true, false])
+    expect(await createSettingsRepository(database).load()).toMatchObject({ theme: 'dark', preferences: before })
+  })
+
+  it('every combination but none at all, whatever the order, and it survives reopening', async () => {
+    const repo = createSettingsRepository(database)
+    expect(await repo.setTreeIndicator('showTreeIcons', false)).toBe(false)
+    expect(await shown()).toEqual([true, false])
+    expect(await repo.setTreeIndicator('showTreeArrows', true)).toBe(true)
+    expect(await repo.setTreeIndicator('showTreeIcons', false)).toBe(true)
+    expect(await repo.setTreeIndicator('showTreeArrows', false)).toBe(false)
+    expect(await shown()).toEqual([false, true])
+    const { name } = database
+    database.close()
+    database = new DrivePadDatabase(name)
+    expect(await shown()).toEqual([false, true])
+  })
+
+  it('two windows hiding one each at the same moment never hide both', async () => {
+    const repo = createSettingsRepository(database)
+    await repo.setTreeIndicator('showTreeArrows', true)
+    const done = await Promise.all([repo.setTreeIndicator('showTreeIcons', false), repo.setTreeIndicator('showTreeArrows', false)])
+    expect(done.filter(Boolean)).toHaveLength(1)
+    expect(await shown()).toContain(true)
+  })
+})

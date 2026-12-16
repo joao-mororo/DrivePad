@@ -431,6 +431,8 @@ Em vez disso, a pasta é **liberada**: só o marcador privado muda (`drivepad: '
 ### 10.6 Interface
 
 - `features/folders/treeRows.ts` transforma pastas e notas numa lista plana de linhas visíveis. As linhas são memorizadas: digitar não redesenha a árvore.
+- Cada nível desloca a linha inteira (seta, ícone e título juntos; `indent` em `rowStyles.ts`): 14 px até o 4º nível, 6 px até o 8º, e para, para sobrar espaço ao nome. A dica do título mostra o caminho inteiro.
+- Ícones e setas são preferências do dispositivo (`showTreeIcons`, `showTreeArrows`; padrão: só ícones), puramente visuais: clique, teclado, arraste e menus são da linha. `setTreeIndicator()` recusa esconder os dois, porque uma pasta vazia ficaria igual a uma nota. Com as setas visíveis, as notas começam onde começam os ícones das pastas; sem elas, nada é reservado.
 - O arrastar e soltar é o nativo do navegador, sem dependência nova, com um tipo de dado próprio (soltar no editor não faz nada). Parar sobre uma pasta fechada só a abre. Em telas de toque o arrastar é desligado, e o caminho é o menu ("Mover para…").
 - As pastas abertas ficam nas preferências do dispositivo e não sincronizam.
 

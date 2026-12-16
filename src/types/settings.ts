@@ -16,7 +16,13 @@ export interface Preferences {
   lastOpenedNoteId: string | null
   /** IDs of the folders open in the sidebar. */
   expandedFolders: string[]
+  /** Folder and note icons in the sidebar. At least one of these two is always on. */
+  showTreeIcons: boolean
+  /** Arrows of the folders in the sidebar. */
+  showTreeArrows: boolean
 }
+
+export type TreeIndicator = 'showTreeIcons' | 'showTreeArrows'
 
 export interface Settings {
   id: 'app'
@@ -38,5 +44,7 @@ export const DEFAULT_SETTINGS: Settings = {
     sidebarOpen: true,
     lastOpenedNoteId: null,
     expandedFolders: [],
+    showTreeIcons: true,
+    showTreeArrows: false,
   },
 }

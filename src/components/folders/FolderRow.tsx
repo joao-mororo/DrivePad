@@ -9,7 +9,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
-import { ACTIONS_CLASS, indent, LINE_CLASS, onRowKeyDown, ROW_CLASS } from './rowStyles'
+import { ACTIONS_CLASS, indent, LINE_CLASS, onRowKeyDown, ROW_BASE, ROW_CLASS } from './rowStyles'
 
 export interface FolderRowActions {
   toggle(id: string, expanded: boolean): void
@@ -24,6 +24,8 @@ export interface FolderRowActions {
 interface FolderRowProps {
   id: string
   name: string
+  /** With the folders around it, for the tooltip. */
+  path: string
   depth: number
   expanded: boolean
   hasChildren: boolean
@@ -32,6 +34,8 @@ interface FolderRowProps {
   badge: 'local-only' | 'other-account' | null
   /** Label of the "start syncing" action, when it applies. */
   linkLabel?: string
+  showIcons: boolean
+  showArrows: boolean
   draggable: boolean
   /** An item is over it: can it be dropped here? */
   drop: 'valid' | 'invalid' | null
@@ -45,7 +49,7 @@ const BADGES = {
 
 /** Only plain values as props, so that typing in the editor never re-renders the tree. */
 export const FolderRow = memo(function FolderRow(props: FolderRowProps) {
-  const { id, name, depth, expanded, hasChildren, count, holdsActive, badge, linkLabel, draggable, drop, actions } = props
+  const { id, name, path, depth, expanded, hasChildren, count, holdsActive, badge, linkLabel, showIcons, showArrows, draggable, drop, actions } = props
   const [menuOpen, setMenuOpen] = useState(false)
   const creating = useRef(false)
   const shown = badge ? BADGES[badge] : null
@@ -76,7 +80,7 @@ export const FolderRow = memo(function FolderRow(props: FolderRowProps) {
             ArrowLeft: expanded ? toggle : undefined,
           })
         }
-        style={indent(depth, 6)}
+        style={indent(depth, ROW_BASE)}
         className={cn(
           ROW_CLASS,
           LINE_CLASS,
@@ -84,14 +88,17 @@ export const FolderRow = memo(function FolderRow(props: FolderRowProps) {
           drop === 'invalid' && 'ring-2 ring-destructive/50 ring-inset',
         )}
       >
-        <span
-          aria-hidden
-          className={cn('grid size-5 shrink-0 place-items-center', !hasChildren && 'opacity-30')}
-        >
-          <ChevronRight className={cn('size-3.5 text-muted-foreground transition-transform', expanded && 'rotate-90')} />
-        </span>
-        <Icon aria-hidden className={cn('size-4 shrink-0 text-muted-foreground', holdsActive && 'text-primary')} />
-        <span title={name} className="truncate text-sm">
+        {showArrows && (
+          <span
+            aria-hidden
+            className={cn('grid size-5 shrink-0 place-items-center', !hasChildren && 'opacity-30')}
+          >
+            <ChevronRight className={cn('size-3.5 text-muted-foreground transition-transform', expanded && 'rotate-90')} />
+          </span>
+        )}
+        {showIcons && <Icon aria-hidden className={cn('size-4 shrink-0 text-muted-foreground', holdsActive && 'text-primary')} />}
+        {/* Without the icon, it is the title that shows that the open note is in here. */}
+        <span title={path} className={cn('truncate text-sm', !showIcons && holdsActive && 'font-medium text-primary')}>
           {name}
         </span>
         {shown && (

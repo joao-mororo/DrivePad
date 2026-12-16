@@ -1,6 +1,6 @@
 import { memo, useState } from 'react'
 import { CloudUpload, Copy, FileText, FolderInput, HardDrive, Home, MoreHorizontal, Pencil, Trash2, TriangleAlert, UserRound } from 'lucide-react'
-import { ACTIONS_CLASS, indent, LINE_CLASS, onRowKeyDown, ROW_CLASS } from '@/components/folders/rowStyles'
+import { ACTIONS_CLASS, indent, LINE_CLASS, NOTE_BASE_WITH_ARROWS, onRowKeyDown, ROW_BASE, ROW_CLASS } from '@/components/folders/rowStyles'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -35,6 +35,8 @@ interface NoteListItemProps {
   id: string
   /** As shown (see `displayName.ts`), not the stored title. */
   name: string
+  /** With the folders around it, for the tooltip. */
+  path: string
   /** Null = root. */
   folderId: string | null
   depth: number
@@ -42,6 +44,9 @@ interface NoteListItemProps {
   badge: NoteBadge
   /** There is somewhere to move it to, and folders to line up with. */
   hasFolders: boolean
+  showIcons: boolean
+  /** Only folders have arrows: here it is about lining up with them. */
+  showArrows: boolean
   draggable: boolean
   /** Offered for local-only notes while an account is connected. */
   linkLabel?: string
@@ -52,11 +57,14 @@ interface NoteListItemProps {
 export const NoteListItem = memo(function NoteListItem({
   id,
   name,
+  path,
   folderId,
   depth,
   active,
   badge,
   hasFolders,
+  showIcons,
+  showArrows,
   draggable,
   linkLabel,
   actions,
@@ -80,15 +88,15 @@ export const NoteListItem = memo(function NoteListItem({
         onKeyDown={(e) =>
           onRowKeyDown(e, { Enter: () => actions.open(id), F2: () => actions.rename(id), Delete: () => actions.remove(id) })
         }
-        style={indent(depth, hasFolders ? 32 : 12)}
+        style={indent(depth, hasFolders && showArrows ? NOTE_BASE_WITH_ARROWS : ROW_BASE)}
         className={cn(
           ROW_CLASS,
           LINE_CLASS,
           active && 'bg-accent before:absolute before:top-1/2 before:left-0 before:h-4 before:w-[3px] before:-translate-y-1/2 before:rounded-full before:bg-primary',
         )}
       >
-        <FileText aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-        <span title={name} className={cn('truncate text-sm', active && 'font-medium')}>
+        {showIcons && <FileText aria-hidden className="size-4 shrink-0 text-muted-foreground" />}
+        <span title={path} className={cn('truncate text-sm', active && 'font-medium')}>
           {name}
         </span>
         {shown && (

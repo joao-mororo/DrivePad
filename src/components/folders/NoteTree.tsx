@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, type KeyboardEvent } from 'react'
 import { useWorkspace } from '@/app/providers/WorkspaceProvider'
 import { NoteListItem, type NoteBadge, type NoteRowActions } from '@/components/notes/NoteListItem'
-import { folderIdOf } from '@/features/folders/folderRules'
+import { folderIdOf, folderPath } from '@/features/folders/folderRules'
 import { treeRows } from '@/features/folders/treeRows'
+import { useSettings } from '@/features/settings/useSettings'
 import { useCurrentAccount } from '@/features/sync/useSync'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { reportStorageError } from '@/lib/reportStorageError'
@@ -46,6 +47,7 @@ function moveFocus(event: KeyboardEvent<HTMLElement>) {
 export function NoteTree() {
   const ws = useWorkspace()
   const { folders, activeNote } = ws
+  const { showTreeIcons, showTreeArrows } = useSettings().settings.preferences
   const notes = useMemo(() => ws.notes ?? [], [ws.notes])
   const account = useCurrentAccount()
   const accountId = account?.accountId ?? null
@@ -116,6 +118,7 @@ export function NoteTree() {
                   key={row.folder.id}
                   id={row.folder.id}
                   name={row.folder.name}
+                  path={folderPath(folders.map, row.folder.id)}
                   depth={row.depth}
                   expanded={row.expanded}
                   hasChildren={row.hasChildren}
@@ -123,6 +126,8 @@ export function NoteTree() {
                   holdsActive={row.holdsActive}
                   badge={accountBadge(row.folder.accountId, accountId)}
                   linkLabel={row.folder.accountId === null ? linkLabel : undefined}
+                  showIcons={showTreeIcons}
+                  showArrows={showTreeArrows}
                   draggable={draggable}
                   drop={over?.folderId === row.folder.id ? (over.error ? 'invalid' : 'valid') : null}
                   actions={folderActions}
@@ -132,12 +137,15 @@ export function NoteTree() {
                   key={row.note.id}
                   id={row.note.id}
                   name={ws.nameOf(row.note)}
+                  path={row.depth === 0 ? ws.nameOf(row.note) : `${folderPath(folders.map, folderIdOf(row.note))} / ${ws.nameOf(row.note)}`}
                   folderId={folderIdOf(row.note)}
                   depth={row.depth}
                   hasFolders={hasFolders}
                   active={row.note.id === activeId}
                   badge={noteBadge(row.note, accountId)}
                   linkLabel={row.note.accountId === null ? linkLabel : undefined}
+                  showIcons={showTreeIcons}
+                  showArrows={showTreeArrows}
                   draggable={draggable && hasFolders}
                   actions={noteActions}
                 />
