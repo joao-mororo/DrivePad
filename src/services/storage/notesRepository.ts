@@ -8,17 +8,20 @@ import {
   validateTitle,
 } from '@/features/notes/noteRules'
 import type { Note, NoteFormat } from '@/types/note'
+import { folderIdOf, noteMoveError, byId, type FolderResult } from '@/features/folders/folderRules'
+import { liveFolders, linkFolderChain } from './foldersRepository'
 import { enqueue } from './syncQueueRepository'
 
 export type Clock = () => number
 
 /**
- * The only module that writes notes. Every change persists the note and its
+ * Local changes to notes (deleting a folder also moves its notes: see
+ * foldersRepository). Every change persists the note and its
  * sync intent in a single transaction (see docs/ARCHITECTURE.md §2).
  */
 export function createNotesRepository(database: DrivePadDatabase, now: Clock = Date.now) {
   const rw = <T>(fn: () => Promise<T>) =>
-    database.transaction('rw', [database.notes, database.syncQueue, database.noteRevisions], fn)
+    database.transaction('rw', [database.notes, database.syncQueue, database.noteRevisions, database.folders], fn)
 
   async function activeTitles(excludeId?: string): Promise<string[]> {
     const notes = await database.notes.filter((n) => n.deletedAt === null).toArray()
@@ -42,14 +45,19 @@ export function createNotesRepository(database: DrivePadDatabase, now: Clock = D
 
     activeTitles,
 
-    /** `accountId`: the connected account the note is created under (null = local only). */
+    /**
+     * `accountId`: the connected account the note is created under (null = local only).
+     * `folderId`: only when the user asked for a note in that folder. Then, like a subfolder, it
+     * belongs to the folder's account; if the folder is gone meanwhile, it goes to the root.
+     */
     async create(
-      input: { title?: string; content?: string; accountId?: string | null; format?: NoteFormat } = {},
+      input: { title?: string; content?: string; accountId?: string | null; format?: NoteFormat; folderId?: string | null } = {},
     ): Promise<Note> {
       return rw(async () => {
         const timestamp = now()
         const format = input.format ?? DEFAULT_FORMAT
         const title = uniqueTitle(input.title ?? DEFAULT_TITLE, await activeTitles(), format)
+        const folder = input.folderId ? (await liveFolders(database)).find((f) => f.id === input.folderId) : undefined
         const note: Note = {
           id: crypto.randomUUID(),
           title,
@@ -58,8 +66,9 @@ export function createNotesRepository(database: DrivePadDatabase, now: Clock = D
           createdAt: timestamp,
           updatedAt: timestamp,
           deletedAt: null,
-          accountId: input.accountId ?? null,
+          accountId: folder ? folder.accountId : (input.accountId ?? null),
           driveFileId: null,
+          folderId: folder?.id ?? null, // the root, unless asked otherwise
           syncStatus: 'pending',
           localVersion: 1,
           syncedVersion: 0,
@@ -167,9 +176,13 @@ export function createNotesRepository(database: DrivePadDatabase, now: Clock = D
         const note = await database.notes.get(id)
         if (!note || note.deletedAt === null) return null
         const timestamp = now()
+        // Its folder may have been deleted meanwhile: then it comes back in the root.
+        const folder = folderIdOf(note)
+        const folderId = folder !== null && (await liveFolders(database)).some((f) => f.id === folder) ? folder : null
         const title = uniqueTitle(note.title, await activeTitles(id), formatOf(note))
         const changes = {
           title,
+          folderId,
           deletedAt: null,
           updatedAt: timestamp,
           localVersion: note.localVersion + 1,
@@ -178,6 +191,28 @@ export function createNotesRepository(database: DrivePadDatabase, now: Clock = D
         await database.notes.update(id, changes)
         await enqueue(database, id, 'upsert', timestamp)
         return { ...note, ...changes }
+      })
+    },
+
+    /**
+     * Moves the note to a folder (null = root). Only its place changes: text,
+     * dates and identity stay, and in Drive the same file changes parent.
+     */
+    async move(id: string, folderId: string | null): Promise<FolderResult<null>> {
+      return rw(async () => {
+        const note = await database.notes.get(id)
+        if (!note || note.deletedAt !== null) return { ok: false, error: 'A anotação não existe mais.' } as const
+        const error = noteMoveError(note, folderId, byId(await liveFolders(database)))
+        if (error) return { ok: false, error } as const
+        const timestamp = now()
+        await linkFolderChain(database, folderId, note.accountId, timestamp)
+        await database.notes.update(id, {
+          folderId,
+          localVersion: note.localVersion + 1,
+          syncStatus: note.syncStatus === 'conflict' ? 'conflict' : 'pending',
+        })
+        await enqueue(database, id, 'upsert', timestamp)
+        return { ok: true, value: null } as const
       })
     },
 
@@ -199,7 +234,9 @@ export function createNotesRepository(database: DrivePadDatabase, now: Clock = D
         for (const id of noteIds) {
           const note = await database.notes.get(id)
           if (!note || note.deletedAt !== null || note.accountId !== null) continue
-          await database.notes.update(id, { accountId, syncStatus: 'pending' })
+          // The folders it is in go along, or it would have no place in Drive. If they are another account's, it leaves them.
+          const linkable = await linkFolderChain(database, folderIdOf(note), accountId, timestamp)
+          await database.notes.update(id, { accountId, syncStatus: 'pending', ...(linkable ? {} : { folderId: null }) })
           await enqueue(database, id, 'upsert', timestamp)
           linked++
         }

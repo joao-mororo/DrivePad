@@ -1,12 +1,14 @@
+import { folderIdOf, withDepth } from '@/features/folders/folderRules'
 import { formatOf, identifyFile, MARKDOWN_MIME_TYPE, toFileName } from '@/features/notes/noteRules'
 import { AppFolderError, createAppFolderService } from '@/services/google/appFolder'
-import { NOTE_ID_KEY, NOTE_MIME_TYPE, type DriveApi, type NoteFileChanges } from '@/services/google/driveClient'
+import { FOLDER_ID_KEY, NOTE_ID_KEY, NOTE_MIME_TYPE, type DriveApi, type FolderChanges, type NoteFileChanges } from '@/services/google/driveClient'
 import { authLossOf, DriveApiError, type AuthLossReason } from '@/services/google/driveErrors'
 import type { AccountsRepository } from '@/services/storage/accountsRepository'
 import type { DriveFile } from '@/types/google'
-import type { Note } from '@/types/note'
+import type { Note, SyncQueueItem } from '@/types/note'
 import { memoryLock, type WithLock } from '@/utils/lock'
 import { md5 } from '@/utils/md5'
+import { foldersWithNotesToRescue, isInsideTree, isOutdated, readRemoteTree, type RemoteTree } from './remoteTree'
 import type { SentSnapshot, SyncStore } from './syncStore'
 
 export type SyncRunStatus = 'ok' | 'needs-auth' | 'offline' | 'error' | 'cancelled' | 'busy'
@@ -30,7 +32,8 @@ export const SYNC_LOCK = 'drivepad:sync'
 
 class Cancelled extends Error {}
 
-type PushOutcome = 'done' | 'conflict' | 'deferred'
+/** `blocked`: something else has to happen in Drive first; tried again after a backoff. */
+type PushOutcome = 'done' | 'conflict' | 'deferred' | 'blocked'
 
 interface Deps {
   drive: DriveApi
@@ -77,8 +80,8 @@ function messageFor(error: unknown): string {
 }
 
 /**
- * Bidirectional sync of one account's notes with its DrivePad folder
- * (docs/ARCHITECTURE.md §8). Independent of the UI: it only talks to the
+ * Bidirectional sync of one account's notes and folders with its DrivePad folder
+ * (docs/ARCHITECTURE.md §8 and §10). Independent of the UI: it only talks to the
  * local store and to Drive.
  */
 export function createSyncEngine({ drive, store, accounts, withLock = memoryLock }: Deps) {
@@ -101,8 +104,38 @@ export function createSyncEngine({ drive, store, accounts, withLock = memoryLock
 
     // ---------- Pull ----------
 
-    async function pull(folderId: string) {
-      const files = (await drive.listFolderFiles(folderId)).filter(isNoteFile)
+    /** Where things are in Drive; kept up to date as folders are created. */
+    let tree: RemoteTree = { live: [], gone: new Set(), trashed: [], places: new Map() }
+    /** Drive files of notes with no file recorded here (an upload whose response was lost). */
+    const unclaimed = new Map<string, DriveFile>()
+
+    /** Local folder the file is in (null = root), or undefined if that place is not known. */
+    const locate = (file: DriveFile) => tree.places.get(file.parents?.[0] ?? '')
+    const isInside = (file: DriveFile) => isInsideTree(drive, tree, file.parents?.[0])
+
+    /** Brings the hierarchy on this side up to date and returns every note file in it. */
+    async function pullFolders(rootId: string): Promise<DriveFile[]> {
+      for (let attempt = 0; ; attempt++) {
+        tree = await readRemoteTree(drive, rootId, await store.folders.forAccount(accountId))
+        guard()
+        const places = [...tree.places.keys(), ...tree.trashed.map((f) => f.file.id)]
+        const files = (await drive.listFolderFiles(places)).filter(isNoteFile)
+        guard()
+        const deletedHere = new Set((await store.notesForAccount(accountId)).filter((n) => n.deletedAt !== null).map((n) => n.id))
+        const rescue = attempt === 0 ? foldersWithNotesToRescue(tree, files, (noteId) => !deletedHere.has(noteId)) : []
+        if (rescue.length === 0) {
+          await store.folders.applyRemote(accountId, tree.live, tree.gone)
+          return files
+        }
+        // Deleting a folder never deletes notes: it comes back from the trash, and is removed again once
+        // its notes are out. Recorded first, so that an interruption cannot bring it back for good.
+        await store.folders.deleteAgain(accountId, rescue)
+        for (const { file } of rescue) if (file.explicitlyTrashed) await drive.updateFolder(file.id, { trashed: false })
+      }
+    }
+
+    async function pull(rootId: string) {
+      const files = await pullFolders(rootId)
       const byNote = new Map<string, DriveFile[]>()
       for (const file of files) {
         const noteId = file.appProperties![NOTE_ID_KEY]
@@ -114,38 +147,63 @@ export function createSyncEngine({ drive, store, accounts, withLock = memoryLock
         guard()
         const note = await store.getNote(noteId)
         // The file we already know wins; otherwise a live one; otherwise any.
-        const remote =
+        const listed =
           candidates.find((f) => f.id === note?.driveFileId) ?? candidates.find((f) => !f.trashed) ?? candidates[0]
+        // A listing can be older than what is already known here: then the file itself is read.
+        const outdated = note !== undefined && listed.id === note.driveFileId && isOutdated(listed, note.remoteVersion)
+        const remote = outdated ? await drive.getFile(listed.id) : listed
+        if (!remote) continue
         if (!note) {
           if (!remote.trashed) {
             const content = await drive.downloadContent(remote.id)
-            if (await store.createFromRemote(accountId, noteId, remote, content)) result.downloaded++
+            if (await store.createFromRemote(accountId, noteId, remote, content, locate(remote) ?? null)) result.downloaded++
           }
           continue
         }
         // Isolation: a note linked to another account (or local-only) is never touched from here.
         if (note.accountId !== accountId) continue
         // Never uploaded yet: push adopts the file (idempotent create).
-        if (note.driveFileId === null) continue
+        if (note.driveFileId === null) {
+          unclaimed.set(noteId, remote)
+          continue
+        }
         await reconcile(note, remote)
       }
 
-      // Files we know that are no longer in the folder: deleted forever, moved out, or access lost.
+      // Files we know that were not listed: deleted forever, moved out, or access lost.
       for (const note of await store.notesForAccount(accountId)) {
         guard()
         const settledTombstone = note.deletedAt !== null && note.localVersion <= note.syncedVersion
         if (note.driveFileId && !listedIds.has(note.driveFileId) && note.syncStatus !== 'conflict' && !settledTombstone) {
-          await reconcileMissing(note)
+          await reconcileUnlisted(note)
         }
       }
+      await store.folders.settleNotes(accountId)
+    }
+
+    /** Not seeing a file in the listing does not prove that it is gone: it is asked for by ID. */
+    async function reconcileUnlisted(note: Note) {
+      const file = await drive.getFile(note.driveFileId!)
+      if (!file) return reconcileMissing(note)
+      // In the trash only because of its folder: the next run sees both.
+      if (file.trashed) return file.explicitlyTrashed === false ? undefined : reconcile(note, file)
+      if (locate(file) !== undefined) return reconcile(note, file)
+      // In a folder created a moment ago, perhaps: then the next run finds it.
+      if (!(await isInside(file))) return reconcileMissing(note)
     }
 
     async function reconcile(note: Note, remote: DriveFile) {
       if (note.syncStatus === 'conflict') return // waiting for the user
-      if (remote.version !== undefined && remote.version === note.remoteVersion) return // untouched since our last sync
-
       const unsynced = note.localVersion > note.syncedVersion
       const localDeleted = note.deletedAt !== null
+      const location = remote.trashed ? undefined : locate(remote)
+      const base = note.syncedFolderId ?? null
+      const remoteMoved = location !== undefined && location !== base
+      // Taken as deleted because its file was out of reach, and the file is here after all.
+      const isBack = localDeleted && !unsynced && !remote.trashed
+      // Untouched since our last sync.
+      if (remote.version !== undefined && remote.version === note.remoteVersion && !remoteMoved && !isBack) return
+
       const remoteContentChanged = (remote.md5Checksum ?? null) !== note.remoteMd5
       const remoteNameChanged = remote.name !== note.remoteName
 
@@ -163,23 +221,23 @@ export function createSyncEngine({ drive, store, accounts, withLock = memoryLock
         if (unsynced) {
           // Deleted here (maybe offline) while changed in Drive: the user decides.
           if (remoteContentChanged) await conflict(note, 'modified-after-delete', remote, await drive.downloadContent(remote.id))
-          return // unchanged or only renamed remotely: push trashes it as planned
+          return // unchanged, renamed or moved remotely: push trashes it as planned
         }
         // A synced tombstone whose file is alive again (even with the same text):
         // it was restored on another device.
         const content = remoteContentChanged ? await drive.downloadContent(remote.id) : note.content
-        if (await store.applyRemote(note.id, note.localVersion, { ...identifyFile(remote, note), content }, remote)) {
-          result.downloaded++
-        }
+        const next = { ...identifyFile(remote, note), content, folderId: location }
+        if (await store.applyRemote(note.id, note.localVersion, next, remote)) result.downloaded++
         return
       }
 
-      if (!remoteContentChanged && !remoteNameChanged) return // e.g. moved between DrivePad folders
+      if (!remoteContentChanged && !remoteNameChanged && !remoteMoved) return // only other metadata
 
       if (!unsynced) {
         const content = remoteContentChanged ? await drive.downloadContent(remote.id) : note.content
         const identity = remoteNameChanged ? identifyFile(remote, note) : { title: note.title }
-        if (await store.applyRemote(note.id, note.localVersion, { ...identity, content }, remote)) result.downloaded++
+        const next = { ...identity, content, folderId: location, keepDate: !remoteContentChanged && !remoteNameChanged }
+        if (await store.applyRemote(note.id, note.localVersion, next, remote)) result.downloaded++
         return
       }
 
@@ -199,7 +257,10 @@ export function createSyncEngine({ drive, store, accounts, withLock = memoryLock
       // The format follows the file's extension even when the local title wins.
       const renamed = remoteNameChanged ? identifyFile(remote, note) : null
       const title = renamed && !localTitleChanged ? renamed.title : note.title
-      await store.mergeRemote(note.id, note.localVersion, { title, content, format: renamed?.format }, remote, remoteContent)
+      // Moved on both sides: the move made here wins, and is sent.
+      const folderId = remoteMoved && folderIdOf(note) === base ? location : folderIdOf(note)
+      const merged = { title, content, format: renamed?.format, folderId }
+      await store.mergeRemote(note.id, note.localVersion, merged, remote, remoteContent, location)
       if (remoteContent !== null && !localContentChanged) result.downloaded++
     }
 
@@ -231,7 +292,107 @@ export function createSyncEngine({ drive, store, accounts, withLock = memoryLock
 
     // ---------- Push ----------
 
-    async function push(folderId: string) {
+    /** Drive ID of a local folder, or null while it does not exist there. */
+    async function driveIdOf(folderId: string | null, rootId: string): Promise<string | null> {
+      if (folderId === null) return rootId
+      const folder = await store.folders.get(folderId)
+      return folder?.deletedAt === null ? folder.driveFolderId : null
+    }
+
+    /** Runs one queued operation, counted before it starts. Failures wait for a backoff; some stop the whole run. */
+    async function attempt(item: SyncQueueItem, operation: () => Promise<PushOutcome>) {
+      const retryLater = async (message: string) => {
+        const retryAt = await store.failItem(item.id!, message)
+        result.retryAt = result.retryAt === null ? retryAt : Math.min(result.retryAt, retryAt)
+      }
+      await store.markProcessing(item.id!)
+      try {
+        const outcome = await operation()
+        if (outcome === 'blocked') await retryLater('Aguardando outra alteração no Google Drive')
+        else if (outcome !== 'done') await store.releaseItem(item.id!)
+      } catch (error) {
+        if (authLossOf(error)) {
+          // Not a failed attempt: the operation waits, untouched, for a new token.
+          await store.releaseItem(item.id!, 'Autorização necessária', { undoAttempt: true })
+          throw error
+        }
+        result.failed++
+        await retryLater(error instanceof Error ? error.message : String(error))
+        if (isRunFatal(error)) throw error
+        console.error('Sync operation failed; will retry', error)
+      }
+    }
+
+    /** Folders first (parents before children), then notes, and only then folder deletions (innermost first). */
+    async function push(rootId: string) {
+      const due = new Map((await store.folders.dueItems(accountId)).map((i) => [i.noteId, i]))
+      const folders = withDepth(await store.folders.forAccount(accountId)).map((row) => row.folder)
+      for (const { id, parentId } of folders) {
+        const item = due.get(id)
+        if (item?.operation !== 'upsert') continue
+        guard()
+        // Without its parent in Drive it has nowhere to go: it waits for the parent's own turn.
+        if ((await driveIdOf(parentId, rootId)) !== null) await attempt(item, () => pushFolder(id, rootId))
+      }
+      await pushNotes(rootId)
+      for (const { id } of folders.reverse()) {
+        const item = due.get(id)
+        if (item?.operation !== 'delete') continue
+        guard()
+        await attempt(item, () => pushFolderDelete(id))
+      }
+    }
+
+    async function pushFolder(id: string, rootId: string): Promise<PushOutcome> {
+      const folder = await store.folders.get(id)
+      const parent = folder && (await driveIdOf(folder.parentId, rootId))
+      if (!folder || folder.deletedAt !== null || !parent) return 'deferred' // changed a moment ago: next run
+      const sent = { name: folder.name, parentId: folder.parentId }
+      const isNew = folder.driveFolderId === null
+
+      let file: DriveFile | null = null
+      if (folder.driveFolderId !== null) file = await drive.getFile(folder.driveFolderId)
+      else {
+        // Idempotent create: a previous attempt may have created it and lost the response.
+        for (const found of await drive.findSubfolders(id)) if (!file && !found.trashed && (await isInside(found))) file = found
+        file ??= await drive.createSubfolder(parent, { folderId: id, name: sent.name })
+      }
+      if (!file || file.trashed || !(await isInside(file))) return 'deferred' // removed in Drive: the next pull decides
+
+      // Only what was changed here is sent.
+      const changes: FolderChanges = {}
+      if ((isNew || sent.name !== folder.syncedName) && file.name !== sent.name) changes.name = sent.name
+      if ((isNew || sent.parentId !== folder.syncedParentId) && locate(file) !== sent.parentId) {
+        changes.move = { from: file.parents![0], to: parent }
+      }
+      if (Object.keys(changes).length > 0) file = await drive.updateFolder(file.id, changes)
+      tree.places.set(file.id, id)
+      await store.folders.recordPushed(id, sent, file, locate(file) === sent.parentId)
+      return 'done'
+    }
+
+    /** Only an empty folder is removed, and to the trash. Whatever is still inside has to go out first. */
+    async function pushFolderDelete(id: string): Promise<PushOutcome> {
+      const folder = await store.folders.get(id)
+      if (!folder || folder.deletedAt === null) return 'deferred'
+      const files = new Map((await drive.findSubfolders(id)).map((f) => [f.id, f]))
+      if (folder.driveFolderId !== null) {
+        const current = await drive.getFile(folder.driveFolderId)
+        if (current) files.set(current.id, current)
+        else files.delete(folder.driveFolderId)
+      }
+      let last: DriveFile | null = null
+      for (const file of files.values()) {
+        if (file.trashed || !(await isInside(file))) continue
+        if ((await drive.listChildren(file.id, { pageSize: 1 })).length > 0) return 'blocked'
+        const trashed = await drive.updateFolder(file.id, { trashed: true })
+        if (!last || file.id === folder.driveFolderId) last = trashed
+      }
+      await store.folders.recordDeleted(id, last)
+      return 'done'
+    }
+
+    async function pushNotes(rootId: string) {
       for (const item of await store.dueItems(accountId)) {
         guard()
         const note = await store.getNote(item.noteId)
@@ -242,80 +403,91 @@ export function createSyncEngine({ drive, store, accounts, withLock = memoryLock
           await store.dropIfIdle(note.id)
           continue
         }
+        const folderId = folderIdOf(note)
+        const destination = await driveIdOf(folderId, rootId)
+        // Its folder is not in Drive yet: the note goes after it.
+        if (note.deletedAt === null && destination === null) continue
 
-        await store.markProcessing(item.id!)
-        const sent: SentSnapshot = { localVersion: note.localVersion, title: note.title, content: note.content }
-        try {
-          const outcome = note.deletedAt !== null ? await pushDelete(note, folderId) : await pushUpsert(note, sent, folderId)
+        const sent: SentSnapshot = { localVersion: note.localVersion, title: note.title, content: note.content, folderId }
+        await attempt(item, async () => {
+          const outcome = note.deletedAt !== null ? await pushDelete(note, rootId) : await pushUpsert(note, sent, destination!)
           if (outcome === 'done') await store.completeItem(item.id!, note.id, sent.localVersion)
-          else await store.releaseItem(item.id!)
-        } catch (error) {
-          if (authLossOf(error)) {
-            // Not a failed attempt: the operation waits, untouched, for a new token.
-            await store.releaseItem(item.id!, 'Autorização necessária', { undoAttempt: true })
-            throw error
-          }
-          result.failed++
-          const retryAt = await store.failItem(item.id!, error instanceof Error ? error.message : String(error))
-          result.retryAt = result.retryAt === null ? retryAt : Math.min(result.retryAt, retryAt)
-          if (isRunFatal(error)) throw error
-          console.error('Sync operation failed; will retry', error)
-        }
+          return outcome
+        })
       }
+    }
+
+    /** A file left by an interrupted create: in the folder where it should be, or anywhere else in DrivePad. */
+    async function findOrphan(noteId: string, folderId: string): Promise<DriveFile | null> {
+      const here = await drive.findNoteFile(folderId, noteId)
+      if (here && !here.trashed) return here
+      const elsewhere = unclaimed.get(noteId)
+      return (elsewhere && (await drive.getFile(elsewhere.id))) || here
     }
 
     async function pushUpsert(note: Note, sent: SentSnapshot, folderId: string): Promise<PushOutcome> {
       const nameOver = (existing: string | null) => toFileName({ title: sent.title, remoteName: existing, format: note.format })
       const name = nameOver(note.remoteName)
       const mimeType = formatOf(note) === 'markdown' ? MARKDOWN_MIME_TYPE : NOTE_MIME_TYPE
+      const create = () => drive.createNoteFile(folderId, { noteId: note.id, name, mimeType, content: sent.content })
+      /** Changes the file's parent, with no upload. Nothing to do if it is already there. */
+      const moveFrom = (file: DriveFile): NoteFileChanges =>
+        locate(file) === sent.folderId || !file.parents?.[0] ? {} : { move: { from: file.parents[0], to: folderId } }
+      const record = (file: DriveFile) => store.recordUploaded(note.id, sent, file, locate(file))
 
       if (note.driveFileId === null) {
         // Idempotent create: a previous attempt may have created the file and lost the response.
-        const orphan = await drive.findNoteFile(folderId, note.id)
-        const file = orphan
+        const orphan = await findOrphan(note.id, folderId)
+        let file = orphan
           ? await drive.updateNoteFile(orphan.id, {
               name: nameOver(orphan.name),
               mimeType,
               content: sent.content,
               ...(orphan.trashed ? { trashed: false } : {}),
+              ...moveFrom(orphan),
             })
-          : await drive.createNoteFile(folderId, { noteId: note.id, name, mimeType, content: sent.content })
-        await store.recordUploaded(note.id, sent, file)
+          : await create()
+        if (file.trashed) file = await create() // Drive did not take it out of the trash
+        await record(file)
         result.uploaded++
         return 'done'
       }
 
       const remote = await drive.getFile(note.driveFileId)
-      if (!remote || !remote.parents?.includes(folderId)) {
+      if (!remote || (!remote.trashed && !(await isInside(remote)))) {
         await conflict(note, 'deleted-remotely', null, null)
         return 'conflict'
       }
       if (remote.trashed) {
+        // Only its folder was trashed: the next pull takes the note out of it.
+        if (remote.explicitlyTrashed === false) return 'deferred'
         // Trashed by us (deleted, synced, then restored here) and untouched since: bring it back.
         if (remote.version === note.remoteVersion) {
-          const file = await drive.updateNoteFile(remote.id, { trashed: false, name, content: sent.content })
-          await store.recordUploaded(note.id, sent, file)
+          const file = await drive.updateNoteFile(remote.id, { trashed: false, name, content: sent.content, ...moveFrom(remote) })
+          await record(file.trashed ? await create() : file)
           result.uploaded++
           return 'done'
         }
         await conflict(note, 'deleted-remotely', remote, null)
         return 'conflict'
       }
+      // Only a move made here changes the file's folder.
+      const move = sent.folderId !== (note.syncedFolderId ?? null) ? moveFrom(remote) : {}
       if ((remote.md5Checksum ?? null) !== note.remoteMd5) {
         // Changed in Drive since the base (another device, or our own upload whose response was lost).
         const remoteContent = await drive.downloadContent(remote.id)
         if (remoteContent === sent.content) {
-          const file = remote.name === name ? remote : await drive.updateNoteFile(remote.id, { name })
-          await store.recordUploaded(note.id, sent, file)
+          const changes: NoteFileChanges = { ...(remote.name === name ? {} : { name }), ...move }
+          await record(Object.keys(changes).length > 0 ? await drive.updateNoteFile(remote.id, changes) : remote)
           return 'done'
         }
         const localContentChanged = note.syncedContentHash === null || md5(sent.content) !== note.syncedContentHash
-        if (!localContentChanged) return 'deferred' // only the title changed here: the next pull applies the remote text
+        if (!localContentChanged) return 'deferred' // only the title or folder changed here: the next pull applies the remote text
         await conflict(note, 'modified', remote, remoteContent)
         return 'conflict'
       }
 
-      const changes: NoteFileChanges = {}
+      const changes: NoteFileChanges = { ...move }
       if (md5(sent.content) !== remote.md5Checksum) {
         changes.content = sent.content
         if (mimeType === MARKDOWN_MIME_TYPE) changes.mimeType = mimeType
@@ -324,21 +496,21 @@ export function createSyncEngine({ drive, store, accounts, withLock = memoryLock
       // Only a rename made here changes the file's name: an edit never "fixes" the name of an existing document.
       if (name !== remote.name && localRenamed) changes.name = name
       const file = Object.keys(changes).length > 0 ? await drive.updateNoteFile(remote.id, changes) : remote
-      await store.recordUploaded(note.id, sent, file)
+      await record(file)
       if (file !== remote) result.uploaded++
       return 'done'
     }
 
-    async function pushDelete(note: Note, folderId: string): Promise<PushOutcome> {
+    async function pushDelete(note: Note, rootId: string): Promise<PushOutcome> {
       if (note.driveFileId === null) {
         // Never confirmed in Drive, but an interrupted create may have left a file.
-        const orphan = await drive.findNoteFile(folderId, note.id)
+        const orphan = await findOrphan(note.id, rootId)
         const file = orphan && !orphan.trashed ? await drive.updateNoteFile(orphan.id, { trashed: true }) : null
         await store.recordDeleted(note.id, note.localVersion, file)
         return 'done'
       }
       const remote = await drive.getFile(note.driveFileId)
-      if (!remote || remote.trashed || !remote.parents?.includes(folderId)) {
+      if (!remote || remote.trashed || !(await isInside(remote))) {
         await store.recordDeleted(note.id, note.localVersion, remote)
         return 'done'
       }
@@ -354,12 +526,19 @@ export function createSyncEngine({ drive, store, accounts, withLock = memoryLock
 
     // ---------- Duplicate folders ----------
 
-    async function mergeDuplicate(duplicateId: string, folderId: string) {
-      for (const file of await drive.listFolderFiles(duplicateId)) {
+    async function mergeDuplicate(duplicateId: string, rootId: string) {
+      for (const folder of await drive.listSubfolders()) {
+        if (folder.trashed || !folder.parents?.includes(duplicateId)) continue
+        guard()
+        // It goes with everything inside, unless the canonical folder already has the same one.
+        const twins = await drive.findSubfolders(folder.appProperties![FOLDER_ID_KEY])
+        if (twins.every((t) => t.id === folder.id || t.trashed)) await drive.updateFolder(folder.id, { move: { from: duplicateId, to: rootId } })
+      }
+      for (const file of await drive.listFolderFiles([duplicateId])) {
         guard()
         if (file.trashed || !isNoteFile(file)) continue
-        const existing = await drive.findNoteFile(folderId, file.appProperties![NOTE_ID_KEY])
-        if (!existing) await drive.moveFile(file.id, duplicateId, folderId)
+        const existing = await drive.findNoteFile(rootId, file.appProperties![NOTE_ID_KEY])
+        if (!existing) await drive.moveFile(file.id, duplicateId, rootId)
       }
       if ((await drive.listChildren(duplicateId, { pageSize: 1 })).length === 0) await drive.trash(duplicateId)
     }

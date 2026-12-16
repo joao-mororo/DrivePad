@@ -24,6 +24,8 @@ export interface DriveFile {
   mimeType: string
   createdTime: string
   trashed: boolean
+  /** False when the file is only in the trash because a folder above it is. */
+  explicitlyTrashed?: boolean
   appProperties?: Record<string, string>
   parents?: string[]
   md5Checksum?: string

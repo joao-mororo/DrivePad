@@ -31,6 +31,16 @@ interface Inputs {
   summary: AccountSyncSummary | undefined
 }
 
+/** "2 anotações e 1 pasta" */
+function waitingChanges(summary: AccountSyncSummary | undefined): { pending: number; text: string } {
+  const { pending: notes = 0, pendingFolders: folders = 0 } = summary ?? {}
+  const text = [
+    ...(notes > 0 ? [`${notes} ${notes === 1 ? 'anotação' : 'anotações'}`] : []),
+    ...(folders > 0 ? [`${folders} ${folders === 1 ? 'pasta' : 'pastas'}`] : []),
+  ].join(' e ')
+  return { pending: notes + folders, text }
+}
+
 /**
  * Local saving comes first (it is what protects the text); then the state of
  * the connected account. Only real states are shown: "Sincronizado" means
@@ -63,7 +73,7 @@ function describe({ saveState, online, account, phase, sync, summary }: Inputs):
   }
 
   const conflicts = summary?.conflicts.length ?? 0
-  const pending = summary?.pending ?? 0
+  const { pending, text: waiting } = waitingChanges(summary)
   if (conflicts > 0) {
     return {
       icon: <TriangleAlert />,
@@ -78,7 +88,7 @@ function describe({ saveState, online, account, phase, sync, summary }: Inputs):
       icon: <KeyRound />,
       label: sessionNoticeFor(account, phase) === 'paused' ? 'Sincronização pausada' : 'Reautorização necessária',
       detail: `A conexão com o Google (${account.account.email}) precisa ser renovada. ${
-        pending > 0 ? `${pending} ${pending === 1 ? 'anotação será enviada' : 'anotações serão enviadas'} depois disso. ` : ''
+        pending > 0 ? `Falta enviar: ${waiting}. ` : ''
       }Tudo continua salvo neste dispositivo. Clique para renovar.`,
       tone: 'warning',
       action: 'renew',
@@ -96,7 +106,7 @@ function describe({ saveState, online, account, phase, sync, summary }: Inputs):
       label: pending > 0 ? 'Aguardando conexão' : 'Offline',
       detail:
         pending > 0
-          ? `${pending} ${pending === 1 ? 'anotação será enviada' : 'anotações serão enviadas'} quando a conexão voltar. Tudo está salvo neste dispositivo.`
+          ? `Para enviar quando a conexão voltar: ${waiting}. Tudo está salvo neste dispositivo.`
           : 'Sem conexão. Tudo está salvo neste dispositivo.',
     }
   }
@@ -122,7 +132,7 @@ function describe({ saveState, online, account, phase, sync, summary }: Inputs):
     return {
       icon: <CloudUpload />,
       label: 'Aguardando sincronização',
-      detail: pending > 0 ? `${pending} ${pending === 1 ? 'anotação aguarda' : 'anotações aguardam'} envio ao Google Drive.` : 'A sincronização começa em instantes.',
+      detail: pending > 0 ? `Aguardando envio ao Google Drive: ${waiting}.` : 'A sincronização começa em instantes.',
     }
   }
   return {

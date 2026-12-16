@@ -11,11 +11,14 @@ import {
 import { toast } from 'sonner'
 import { useLiveQuery } from 'dexie-react-hooks'
 import type { EditorSurface } from '@/editor/surface'
+import { folderIdOf } from '@/features/folders/folderRules'
+import { useFolderWorkspace, type FolderWorkspace, type MovableItem } from '@/features/folders/useFolderWorkspace'
 import { useNotes } from '@/features/notes/useNotes'
 import { formatOf, MARKDOWN_MIME_TYPE, toFileName, type TitleValidation } from '@/features/notes/noteRules'
 import { useSettings } from '@/features/settings/useSettings'
 import { useCurrentAccount } from '@/features/sync/useSync'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { reportStorageError } from '@/lib/reportStorageError'
 import { notesRepository } from '@/services/storage/notesRepository'
 import { settingsRepository } from '@/services/storage/settingsRepository'
 import type { Note } from '@/types/note'
@@ -34,6 +37,10 @@ export interface EditorHandle {
 export type WorkspaceDialog =
   | { type: 'quick-open' }
   | { type: 'rename'; noteId: string }
+  | { type: 'folder-create'; parentId: string | null }
+  | { type: 'folder-rename'; folderId: string }
+  | { type: 'folder-delete'; folderId: string }
+  | { type: 'move'; item: MovableItem }
   | { type: 'settings' }
   /** Without noteId: pick among the notes in conflict. */
   | { type: 'conflict'; noteId?: string }
@@ -43,10 +50,12 @@ export type WorkspaceDialog =
 
 interface WorkspaceContextValue {
   notes: Note[] | undefined
+  folders: FolderWorkspace
   /** `undefined` while loading, `null` when the empty editor is shown. */
   activeNote: Note | null | undefined
   openNote(id: string): void
-  createNote(): Promise<void>
+  /** In the root, unless a folder is given. */
+  createNote(folderId?: string): Promise<void>
   createNoteFromDraft(content: string, fromId?: string): Promise<Note>
   activateNote(id: string): void
   /** False until the notes and the last opened note have been read. */
@@ -90,6 +99,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // Notes created while an account is connected (even waiting for re-authorization)
   // belong to it; with no account they stay local-only (docs/ARCHITECTURE.md §8.1).
   const accountId = useCurrentAccount()?.accountId ?? null
+  const folders = useFolderWorkspace(accountId, settings.preferences)
   const accountIdRef = useRef(accountId)
   useEffect(() => {
     accountIdRef.current = accountId
@@ -137,28 +147,32 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [isMobile],
   )
 
+  const revealFolder = folders.reveal
   const openNote = useCallback(
     (id: string) => {
       void editorRef.current?.flush()
       setActiveNoteId(id)
       setFindOpen(false)
+      const note = notes?.find((n) => n.id === id)
+      if (note) revealFolder(folderIdOf(note)) // opened by the search: show where it is
       if (isMobile) setMobileSidebarOpen(false)
       else requestAnimationFrame(() => editorRef.current?.surface?.focus())
     },
-    [isMobile],
+    [isMobile, notes, revealFolder],
   )
 
-  const createNote = useCallback(async () => {
+  const createNote = useCallback(async (folderId?: string) => {
     try {
       await editorRef.current?.flush()
-      const note = await notesRepository.create({ accountId: accountIdRef.current })
+      const note = await notesRepository.create({ accountId: accountIdRef.current, folderId })
       setActiveNoteId(note.id)
+      revealFolder(folderIdOf(note))
       if (isMobile) setMobileSidebarOpen(false)
       requestAnimationFrame(() => editorRef.current?.surface?.focus())
     } catch (error) {
       reportStorageError('Não foi possível criar a anotação.', error)
     }
-  }, [isMobile])
+  }, [isMobile, revealFolder])
 
   /** Creates the note for text typed into the empty editor; the editor activates it. */
   const createNoteFromDraft = useCallback(
@@ -247,6 +261,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const value: WorkspaceContextValue = {
     notes,
+    folders,
     activeNote,
     openNote,
     createNote,
@@ -271,11 +286,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }
 
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>
-}
-
-function reportStorageError(message: string, error: unknown) {
-  console.error(message, error)
-  toast.error(message, { description: 'O armazenamento local do navegador recusou a operação.' })
 }
 
 // eslint-disable-next-line react-refresh/only-export-components

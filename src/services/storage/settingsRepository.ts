@@ -33,6 +33,18 @@ export function createSettingsRepository(database: DrivePadDatabase) {
         })
       })
     },
+    /** Reads and writes in one transaction: quick clicks on several folders do not undo each other. */
+    async setFoldersExpanded(ids: readonly string[], expanded: boolean): Promise<void> {
+      await database.transaction('rw', database.settings, async () => {
+        const current = await load()
+        const open = new Set(current.preferences.expandedFolders)
+        for (const id of ids) {
+          if (expanded) open.add(id)
+          else open.delete(id)
+        }
+        await database.settings.put({ ...current, preferences: { ...current.preferences, expandedFolders: [...open] } })
+      })
+    },
   }
 }
 

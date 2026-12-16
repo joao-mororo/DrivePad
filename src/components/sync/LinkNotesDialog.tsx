@@ -71,7 +71,7 @@ export function LinkNotesDialog() {
           <DialogDescription>
             Estas anotações estão só neste dispositivo. Escolha quais devem ir para a pasta DrivePad de{' '}
             <strong className="font-medium">{connected.email}</strong>. As outras continuam apenas aqui; você pode
-            vinculá-las depois pelo menu de cada anotação.
+            vinculá-las depois pelo menu de cada anotação. As pastas em que elas estão vão junto.
           </DialogDescription>
         </DialogHeader>
 

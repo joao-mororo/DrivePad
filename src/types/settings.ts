@@ -14,6 +14,8 @@ export interface Preferences {
   showStatusBar: boolean
   sidebarOpen: boolean
   lastOpenedNoteId: string | null
+  /** IDs of the folders open in the sidebar. */
+  expandedFolders: string[]
 }
 
 export interface Settings {
@@ -35,5 +37,6 @@ export const DEFAULT_SETTINGS: Settings = {
     showStatusBar: true,
     sidebarOpen: true,
     lastOpenedNoteId: null,
+    expandedFolders: [],
   },
 }

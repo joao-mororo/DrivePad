@@ -25,3 +25,13 @@ export const SCHEMA_V3 = {
   notes: 'id, updatedAt, deletedAt, syncStatus, driveFileId, accountId',
   noteRevisions: '++id, noteId, createdAt',
 } as const
+
+/**
+ * v4 (folders): new table and an index. No upgrade function: existing notes are
+ * not rewritten (a note without `folderId` is in the root).
+ */
+export const SCHEMA_V4 = {
+  ...SCHEMA_V3,
+  notes: 'id, updatedAt, deletedAt, syncStatus, driveFileId, accountId, folderId',
+  folders: 'id, parentId, accountId',
+} as const

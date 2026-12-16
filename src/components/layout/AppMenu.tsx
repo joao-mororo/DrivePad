@@ -48,6 +48,7 @@ export function AppMenu() {
           <MenubarItem onSelect={() => void ws.createNote()}>
             Nova anotação <MenubarShortcut>{shortcut('Mod', 'N')}</MenubarShortcut>
           </MenubarItem>
+          <MenubarItem onSelect={() => ws.setDialog({ type: 'folder-create', parentId: null })}>Nova pasta…</MenubarItem>
           <MenubarItem onSelect={() => ws.setDialog({ type: 'quick-open' })}>
             Abrir… <MenubarShortcut>{shortcut('Mod', 'O')}</MenubarShortcut>
           </MenubarItem>
@@ -66,6 +67,12 @@ export function AppMenu() {
           </MenubarItem>
           <MenubarItem disabled={!hasNote} onSelect={() => ws.activeNote && void ws.duplicateNote(ws.activeNote.id)}>
             Duplicar
+          </MenubarItem>
+          <MenubarItem
+            disabled={!hasNote || ws.folders.list.length === 0}
+            onSelect={() => ws.activeNote && ws.setDialog({ type: 'move', item: { type: 'note', id: ws.activeNote.id } })}
+          >
+            Mover para…
           </MenubarItem>
           <MenubarItem
             variant="destructive"

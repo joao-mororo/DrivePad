@@ -69,7 +69,7 @@ describe('note files', () => {
 
   it('lists the folder including trashed files (to see remote deletions)', async () => {
     const { client, url } = setup(json({ files: [] }))
-    await client.listFolderFiles('folderABC123xyz')
+    await client.listFolderFiles(['folderABC123xyz'])
     expect(url().searchParams.get('q')).toBe("'folderABC123xyz' in parents")
     expect(url().searchParams.get('fields')).toContain('md5Checksum')
     expect(url().searchParams.get('fields')).toContain('version')
@@ -144,6 +144,72 @@ describe('note files', () => {
     await client.moveFile('file1234567890', 'fromFolder12345', 'toFolder123456')
     expect(url().searchParams.get('addParents')).toBe('toFolder123456')
     expect(url().searchParams.get('removeParents')).toBe('fromFolder12345')
+  })
+})
+
+describe('folders inside DrivePad', () => {
+  const FOLDER_UUID = '11111111-2222-4333-8444-555555555555'
+  const marker = { drivepad: 'folder', drivepadFolderId: FOLDER_UUID }
+
+  it('lists every folder by its private marker, in one search, trashed ones included', async () => {
+    const { client, url, fetchMock } = setup(json({ files: [] }))
+    await client.listSubfolders()
+    const q = url().searchParams.get('q')!
+    expect(q).toContain("appProperties has { key='drivepad' and value='folder' }")
+    expect(q).not.toContain('trashed')
+    expect(url().searchParams.get('fields')).toContain('explicitlyTrashed')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('creates a real Drive folder, in its parent, tagged with the local ID', async () => {
+    const { client, fetchMock } = setup(json({ id: 'newFolder12345' }))
+    await client.createSubfolder('parentFolder1', { folderId: FOLDER_UUID, name: 'Bíblia' })
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]!.body))).toEqual({
+      name: 'Bíblia',
+      mimeType: 'application/vnd.google-apps.folder',
+      parents: ['parentFolder1'],
+      appProperties: marker,
+    })
+  })
+
+  it('renames and moves a folder in one metadata request', async () => {
+    const { client, url, fetchMock } = setup(json({ id: 'folder12345678' }))
+    await client.updateFolder('folder12345678', { name: 'Novo', move: { from: 'fromFolder12345', to: 'toFolder123456' } })
+    expect(url().pathname).toBe('/drive/v3/files/folder12345678')
+    expect(url().searchParams.get('addParents')).toBe('toFolder123456')
+    expect(url().searchParams.get('removeParents')).toBe('fromFolder12345')
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]!.body))).toEqual({ name: 'Novo' })
+  })
+
+  it('moving a note never goes through the upload endpoint, and edit + move is a single request', async () => {
+    const move = { from: 'fromFolder12345', to: 'toFolder123456' }
+    const { client, url, fetchMock } = setup(json({ id: 'file1234567890' }), json({ id: 'file1234567890' }))
+    await client.updateNoteFile('file1234567890', { move })
+    expect(url(0).pathname).not.toContain('upload')
+    expect(String(fetchMock.mock.calls[0][1]!.body)).toBe('{}')
+    await client.updateNoteFile('file1234567890', { move, content: 'x' })
+    expect(url(1).pathname).toContain('/upload/')
+    expect(url(1).searchParams.get('addParents')).toBe('toFolder123456')
+  })
+
+  it('lists many folders in groups, and a file seen in two of them only once', async () => {
+    const ids = Array.from({ length: 95 }, (_, i) => `folderNumber${i}`)
+    const { client, url, fetchMock } = setup(
+      json({ files: [{ id: 'same', version: '1' }, { id: 'a' }] }),
+      json({ files: [{ id: 'same', version: '2' }] }),
+      json({ files: [{ id: 'b' }] }),
+    )
+    const files = await client.listFolderFiles(ids)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(url(0).searchParams.get('q')).toMatch(/^'folderNumber0' in parents or 'folderNumber1' in parents/)
+    expect(url(2).searchParams.get('q')!.split(' or ')).toHaveLength(15)
+    expect(files).toEqual([{ id: 'same', version: '2' }, { id: 'a' }, { id: 'b' }])
+  })
+
+  it('rejects malformed folder IDs (no query injection)', async () => {
+    const { client, fetchMock } = setup()
+    expect(() => client.findSubfolders("x' or trashed")).toThrow(DriveApiError)
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 })
 

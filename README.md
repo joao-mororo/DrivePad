@@ -10,7 +10,8 @@
 | 2. Google Drive (auth, pasta, sincronização bidirecional, conflitos) | ✅ Concluída |
 | 3. PWA (instalação, offline, atualização segura) | ✅ Concluída |
 | 4. Markdown (`.md`, edição tradicional e visual) | ✅ Concluída |
-| 5. Refinamento | ⏳ |
+| 5. Pastas e subpastas (locais e no Drive) | ✅ Concluída |
+| 6. Refinamento | ⏳ |
 
 A arquitetura, os riscos e as decisões estão em [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Para conectar o Google Drive, veja [docs/GOOGLE_SETUP.md](docs/GOOGLE_SETUP.md). Instalação, offline e atualizações: [docs/PWA.md](docs/PWA.md).
 
@@ -59,13 +60,22 @@ npm run preview    # http://localhost:4173: testar instalação e modo offline
 
 O Chrome não permite que páginas interceptem Ctrl+N em uma aba comum; por isso existe o Alt+N.
 
+## Pastas
+
+- Clique na linha de uma pasta para abrir ou fechar.
+- **Nova pasta** e **Nova anotação** (no topo da lista ou em *Arquivo*) criam na raiz. Para criar dentro de uma pasta, use **Novo arquivo** ou **Nova subpasta** no menu dela (botão direito ou `…`).
+- Arraste anotações e pastas, ou use **Mover para…** no menu de cada uma. No celular, use o menu.
+- Na lista: setas para navegar, abrir e fechar pastas; F2 renomeia; Del exclui; o botão direito abre o menu.
+- Excluir uma pasta não exclui anotações: elas voltam para a raiz.
+- No Google Drive, são pastas de verdade dentro de **DrivePad**. Pastas criadas à mão no Drive não aparecem no app.
+
 ## Estrutura
 
 ```text
 src/
 ├── app/            App.tsx e providers (tema, workspace)
-├── components/     layout, editor, notes, settings, sync, ui (shadcn customizado)
-├── features/       regras de negócio puras (títulos, busca) e hooks de domínio
+├── components/     layout, editor, folders, notes, settings, sync, ui (shadcn customizado)
+├── features/       regras de negócio puras (títulos, busca, pastas) e hooks de domínio
 ├── editor/         interface comum dos editores, regras de lista e editor visual (CodeMirror)
 ├── hooks/          sessão do editor (autosave), atalhos, media queries
 ├── services/       storage (repositórios Dexie), google (auth, cliente Drive, pasta), sync (motor, fila, agendador, conflitos), pwa (service worker, atualização, instalação)

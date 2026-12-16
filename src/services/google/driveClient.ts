@@ -15,9 +15,24 @@ export const APP_FOLDER_NAME = 'DrivePad'
 /** appProperties key linking a .txt file to the local note UUID (stable across renames and devices). */
 export const NOTE_ID_KEY = 'drivepadNoteId'
 export const NOTE_MIME_TYPE = 'text/plain'
+/** Private marker on every folder created inside DrivePad, and the key linking it to the local folder UUID. */
+export const SUBFOLDER_MARKER = { key: 'drivepad', value: 'folder' } as const
+export const FOLDER_ID_KEY = 'drivepadFolderId'
 const DRIVE_UPLOAD = 'https://www.googleapis.com/upload/drive/v3'
 
-const FILE_FIELDS = 'id,name,mimeType,createdTime,modifiedTime,trashed,parents,md5Checksum,version,appProperties'
+const FILE_FIELDS = 'id,name,mimeType,createdTime,modifiedTime,trashed,explicitlyTrashed,parents,md5Checksum,version,appProperties'
+
+/** Moves between two folders by changing the parent: same file, same ID, no upload. */
+export interface DriveMove {
+  from: string
+  to: string
+}
+
+export interface FolderChanges {
+  name?: string
+  trashed?: boolean
+  move?: DriveMove
+}
 
 export interface NoteFileChanges {
   /** Sent with Markdown content; plain-text files keep the type they have. */
@@ -25,12 +40,13 @@ export interface NoteFileChanges {
   name?: string
   content?: string
   trashed?: boolean
+  move?: DriveMove
 }
 
 /**
  * The only Drive operations the app may perform. Deliberately narrow: there is
- * no general search. Outside the DrivePad folder the app can only look for the
- * folder itself (by private marker); every file listing requires the folder ID.
+ * no general search. The app can only look for its own folders (by private
+ * marker); every listing of notes requires the IDs of the folders to look in.
  */
 export interface DriveApi {
   getUser(): Promise<DriveUser>
@@ -45,8 +61,8 @@ export interface DriveApi {
   trash(id: string): Promise<void>
 
   // --- Note files: always scoped to a folder ID ---
-  /** Every file in the folder, trashed ones included (needed to see remote deletions). */
-  listFolderFiles(folderId: string): Promise<DriveFile[]>
+  /** Every file directly in those folders, trashed ones included (needed to see remote deletions). */
+  listFolderFiles(folderIds: readonly string[]): Promise<DriveFile[]>
   /** The file of a note in the folder, if one exists (any trashed state). */
   findNoteFile(folderId: string, noteId: string): Promise<DriveFile | null>
   createNoteFile(folderId: string, note: { noteId: string; name: string; content: string; mimeType?: string }): Promise<DriveFile>
@@ -54,26 +70,44 @@ export interface DriveApi {
   downloadContent(fileId: string): Promise<string>
   /** Moves a file between two DrivePad folders (duplicate-folder cleanup). */
   moveFile(fileId: string, fromFolderId: string, toFolderId: string): Promise<DriveFile>
+
+  // --- Folders inside DrivePad ---
+  /** Every folder created by DrivePad for this account, wherever it is now, trashed ones included. */
+  listSubfolders(): Promise<DriveFile[]>
+  /** Drive folders of one local folder (more than one only after a lost response). */
+  findSubfolders(folderId: string): Promise<DriveFile[]>
+  createSubfolder(parentId: string, folder: { folderId: string; name: string }): Promise<DriveFile>
+  updateFolder(id: string, changes: FolderChanges): Promise<DriveFile>
 }
 
 // Drive IDs are URL-safe base64-like strings. Validating them prevents query injection.
 const DRIVE_ID = /^[A-Za-z0-9_-]{10,200}$/
-const NOTE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export function assertDriveId(id: string): string {
   if (!DRIVE_ID.test(id)) throw new DriveApiError('unknown', 0, `ID do Drive inválido: ${JSON.stringify(id)}`)
   return id
 }
 
-function assertNoteId(id: string): string {
-  if (!NOTE_ID.test(id)) throw new DriveApiError('unknown', 0, `ID de anotação inválido: ${JSON.stringify(id)}`)
+function assertUuid(id: string): string {
+  if (!UUID.test(id)) throw new DriveApiError('unknown', 0, `ID local inválido: ${JSON.stringify(id)}`)
   return id
 }
 
-export const folderFilesQuery = (folderId: string) => `'${assertDriveId(folderId)}' in parents`
+export const folderFilesQuery = (folderIds: readonly string[]) =>
+  folderIds.map((id) => `'${assertDriveId(id)}' in parents`).join(' or ')
+
+export const subfoldersQuery = () =>
+  `mimeType = '${FOLDER_MIME_TYPE}' and appProperties has { key='${SUBFOLDER_MARKER.key}' and value='${SUBFOLDER_MARKER.value}' }`
+
+export const subfolderQuery = (folderId: string) =>
+  `mimeType = '${FOLDER_MIME_TYPE}' and appProperties has { key='${FOLDER_ID_KEY}' and value='${assertUuid(folderId)}' }`
+
+/** Folders per listing request: keeps the query well under URL limits. */
+const FOLDERS_PER_QUERY = 40
 
 export const noteFileQuery = (folderId: string, noteId: string) =>
-  `'${assertDriveId(folderId)}' in parents and appProperties has { key='${NOTE_ID_KEY}' and value='${assertNoteId(noteId)}' }`
+  `'${assertDriveId(folderId)}' in parents and appProperties has { key='${NOTE_ID_KEY}' and value='${assertUuid(noteId)}' }`
 
 /** multipart/related body: JSON metadata + UTF-8 text content. */
 function multipart(metadata: { mimeType?: string; [key: string]: unknown }, content: string): { body: Blob; contentType: string } {
@@ -88,8 +122,15 @@ function multipart(metadata: { mimeType?: string; [key: string]: unknown }, cont
   return { body, contentType: `multipart/related; boundary=${boundary}` }
 }
 
+const moveParams = (move?: DriveMove) =>
+  move ? `&addParents=${assertDriveId(move.to)}&removeParents=${assertDriveId(move.from)}` : ''
+
 export function isAppFolder(file: DriveFile): boolean {
   return file.mimeType === FOLDER_MIME_TYPE && file.appProperties?.[APP_FOLDER_MARKER.key] === APP_FOLDER_MARKER.value
+}
+
+export function isSubfolder(file: DriveFile): boolean {
+  return file.mimeType === FOLDER_MIME_TYPE && file.appProperties?.[SUBFOLDER_MARKER.key] === SUBFOLDER_MARKER.value
 }
 
 export const appFolderQuery = () =>
@@ -236,7 +277,14 @@ export function createDriveClient({ getAccessToken, onTokenRejected, fetch: fetc
       })
     },
 
-    listFolderFiles: (folderId) => list(folderFilesQuery(folderId)),
+    async listFolderFiles(folderIds) {
+      // By ID: a file moved between two requests is listed in both places, and must not look like two files.
+      const files = new Map<string, DriveFile>()
+      for (let i = 0; i < folderIds.length; i += FOLDERS_PER_QUERY) {
+        for (const file of await list(folderFilesQuery(folderIds.slice(i, i + FOLDERS_PER_QUERY)), 1000)) files.set(file.id, file)
+      }
+      return [...files.values()]
+    },
 
     async findNoteFile(folderId, noteId) {
       const files = await list(noteFileQuery(folderId, noteId))
@@ -250,7 +298,7 @@ export function createDriveClient({ getAccessToken, onTokenRejected, fetch: fetc
           name,
           mimeType,
           parents: [assertDriveId(folderId)],
-          appProperties: { [NOTE_ID_KEY]: assertNoteId(noteId) },
+          appProperties: { [NOTE_ID_KEY]: assertUuid(noteId) },
         },
         content,
       )
@@ -261,17 +309,18 @@ export function createDriveClient({ getAccessToken, onTokenRejected, fetch: fetc
       )
     },
 
-    updateNoteFile(fileId, { content, ...metadata }) {
+    updateNoteFile(fileId, { content, move, ...metadata }) {
       const id = assertDriveId(fileId)
+      const query = `fields=${FILE_FIELDS}${moveParams(move)}`
       if (content === undefined) {
-        return request<DriveFile>(`/files/${id}?fields=${FILE_FIELDS}`, {
+        return request<DriveFile>(`/files/${id}?${query}`, {
           method: 'PATCH',
           body: JSON.stringify(metadata),
         })
       }
       const { body, contentType } = multipart(metadata, content)
       return request<DriveFile>(
-        `/files/${id}?uploadType=multipart&fields=${FILE_FIELDS}`,
+        `/files/${id}?uploadType=multipart&${query}`,
         { method: 'PATCH', body, headers: { 'Content-Type': contentType } },
         DRIVE_UPLOAD,
       )
@@ -288,12 +337,30 @@ export function createDriveClient({ getAccessToken, onTokenRejected, fetch: fetc
     },
 
     moveFile(fileId, fromFolderId, toFolderId) {
-      const params = new URLSearchParams({
-        addParents: assertDriveId(toFolderId),
-        removeParents: assertDriveId(fromFolderId),
-        fields: FILE_FIELDS,
+      return this.updateNoteFile(fileId, { move: { from: fromFolderId, to: toFolderId } })
+    },
+
+    listSubfolders: () => list(subfoldersQuery(), 1000),
+
+    findSubfolders: (folderId) => list(subfolderQuery(folderId)),
+
+    createSubfolder(parentId, { folderId, name }) {
+      return request<DriveFile>(`/files?fields=${FILE_FIELDS}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          name,
+          mimeType: FOLDER_MIME_TYPE,
+          parents: [assertDriveId(parentId)],
+          appProperties: { [SUBFOLDER_MARKER.key]: SUBFOLDER_MARKER.value, [FOLDER_ID_KEY]: assertUuid(folderId) },
+        }),
       })
-      return request<DriveFile>(`/files/${assertDriveId(fileId)}?${params}`, { method: 'PATCH', body: '{}' })
+    },
+
+    updateFolder(id, { move, ...metadata }) {
+      return request<DriveFile>(`/files/${assertDriveId(id)}?fields=${FILE_FIELDS}${moveParams(move)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(metadata),
+      })
     },
   }
 }

@@ -46,3 +46,8 @@ Para rodar em outros aparelhos da rede, use `npm run dev -- --host` e cadastre e
 6. **Autorização.** Recarregue a página: o indicador mostra **Reautorização necessária**, sem popup. Escreva algo e só então reautorize: o envio acontece. Para simular um token revogado, remova o acesso do app em <https://myaccount.google.com/permissions> e sincronize.
 7. **Troca de conta e isolamento.** No perfil 1, desconecte A e conecte B. As notas de A continuam no perfil, com o ícone "vinculada a outra conta", e **não** aparecem no Drive de B. Notas novas vão para B. Reconecte A: a mesma pasta é reutilizada e as pendências de A são enviadas.
 8. **Desconexão.** Ao desconectar, nada é apagado do Drive nem do dispositivo.
+9. **Pastas no Drive.** Com a conta conectada, crie "Estudos", dentro dela "Bíblia", e mova uma nota para cada uma. No site do Drive, as pastas aparecem dentro de **DrivePad** e os arquivos são os mesmos (mesmo link de antes). O perfil 2 mostra a mesma árvore.
+10. **Pastas offline.** Com o perfil 1 offline, crie, renomeie e mova pastas e notas. Religue a rede e confira o Drive e o perfil 2.
+11. **Exclusão de pasta.** Exclua uma pasta com notas e subpastas. No Drive, as notas passam para **DrivePad** e as pastas vão para a lixeira.
+12. **Pastas mexidas no Drive.** Pelo site, mova uma nota entre pastas, renomeie uma pasta e mande outra, com notas, para a lixeira. No app, as notas dessa última vão para a raiz. A busca do Drive pode demorar alguns minutos para refletir a mudança.
+13. **Mesma pasta em dois lugares.** Com os dois perfis offline, mova a mesma pasta para lugares diferentes. Religue os dois e sincronize algumas vezes: os dois devem terminar iguais.

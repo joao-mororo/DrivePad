@@ -55,6 +55,8 @@ export interface Note {
    */
   accountId: string | null
   driveFileId: string | null
+  /** Folder the note is in. Absent or null = root (notes from before folders are not rewritten to add it). */
+  folderId?: string | null
   syncStatus: SyncStatus
   /** Incremented on every local change (content, title, deletion, restore). */
   localVersion: number
@@ -72,6 +74,8 @@ export interface Note {
   syncedContentHash: string | null
   /** Local title at the last sync. */
   syncedTitle: string | null
+  /** Folder (local ID) the file was in at the last sync. Absent or null = root. */
+  syncedFolderId?: string | null
   conflict: NoteConflict | null
 }
 
@@ -80,7 +84,10 @@ export type SyncQueueStatus = 'pending' | 'processing' | 'failed'
 
 export interface SyncQueueItem {
   id?: number
+  /** ID of the note, or of the folder when `entity` is `folder` (both are UUIDs: they never clash). */
   noteId: string
+  /** Absent = note. */
+  entity?: 'folder'
   operation: SyncOperation
   createdAt: number
   /** Attempts started since the last local change (reset by every new change). */

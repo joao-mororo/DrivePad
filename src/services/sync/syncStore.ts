@@ -4,6 +4,7 @@ import { enqueue } from '@/services/storage/syncQueueRepository'
 import type { DriveFile } from '@/types/google'
 import type { NoteConflict, NoteFormat, NoteRevision, SyncQueueItem } from '@/types/note'
 import { md5 } from '@/utils/md5'
+import { createFolderStore } from './folderStore'
 
 export const BACKOFF_BASE_MS = 5_000
 export const BACKOFF_MAX_MS = 60 * 60_000
@@ -19,6 +20,7 @@ export interface SentSnapshot {
   localVersion: number
   title: string
   content: string
+  folderId: string | null
 }
 
 /** Base fields describing a remote file at sync time (docs/ARCHITECTURE.md §8.2). */
@@ -38,8 +40,9 @@ function remoteBase(remote: DriveFile) {
  * (`expectedVersion`), so sync can never overwrite fresh typing.
  */
 export function createSyncStore(database: DrivePadDatabase, now: () => number = Date.now, random = Math.random) {
-  const tables = [database.notes, database.syncQueue, database.noteRevisions]
+  const tables = [database.notes, database.syncQueue, database.noteRevisions, database.folders]
   const rw = <T>(fn: () => Promise<T>) => database.transaction('rw', tables, fn)
+  const folders = createFolderStore(database, now)
 
   async function dropQueueItem(noteId: string, onlyIfIdle = true) {
     const item = await database.syncQueue.where('noteId').equals(noteId).first()
@@ -51,6 +54,8 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
   }
 
   return {
+    folders,
+
     getNote: (id: string) => database.notes.get(id),
 
     /** All notes of an account, tombstones included. */
@@ -67,6 +72,11 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
     async cleanupOrphans(): Promise<void> {
       await rw(async () => {
         for (const item of await database.syncQueue.toArray()) {
+          if (item.entity === 'folder') {
+            const folder = await database.folders.get(item.noteId)
+            if ((!folder || folder.accountId === null) && item.id !== undefined) await database.syncQueue.delete(item.id)
+            continue
+          }
           const note = await database.notes.get(item.noteId)
           const orphan = !note || (note.accountId === null && note.deletedAt !== null && note.driveFileId === null)
           if (orphan && item.id !== undefined) await database.syncQueue.delete(item.id)
@@ -88,12 +98,12 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
         .modify((note) => void Object.assign(note, recognizeMarkdown(note)))
     },
 
-    /** Items of this account that may run now, oldest first. */
+    /** Notes of this account that may be sent now, oldest change first. */
     async dueItems(accountId: string): Promise<SyncQueueItem[]> {
       const items = await database.syncQueue.orderBy('id').toArray()
       const due: SyncQueueItem[] = []
       for (const item of items) {
-        if (item.status === 'processing' || item.nextAttemptAt > now()) continue
+        if (item.entity === 'folder' || item.status === 'processing' || item.nextAttemptAt > now()) continue
         const note = await database.notes.get(item.noteId)
         if (note?.accountId === accountId) due.push(item)
       }
@@ -161,8 +171,12 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
 
     // ---------------- Notes ----------------
 
-    /** Upload confirmed: the sent snapshot becomes the new base. */
-    async recordUploaded(noteId: string, sent: SentSnapshot, remote: DriveFile): Promise<void> {
+    /**
+     * Upload confirmed: the sent snapshot becomes the new base. `location` is
+     * the folder the file is in now: if it is not the one sent, it was moved in
+     * Drive meanwhile and the next pull deals with it.
+     */
+    async recordUploaded(noteId: string, sent: SentSnapshot, remote: DriveFile, location: string | null | undefined): Promise<void> {
       await rw(async () => {
         const note = await database.notes.get(noteId)
         if (!note) return
@@ -170,6 +184,7 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
           ...remoteBase(remote),
           syncedContentHash: md5(sent.content),
           syncedTitle: sent.title,
+          ...(location === sent.folderId ? { syncedFolderId: location } : {}),
           syncedVersion: Math.max(note.syncedVersion, sent.localVersion),
           syncStatus: note.syncStatus === 'conflict' ? 'conflict' : note.localVersion <= sent.localVersion ? 'synced' : 'pending',
         })
@@ -190,7 +205,13 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
     },
 
     /** A note that exists only in Drive: create it locally, linked to the account. */
-    async createFromRemote(accountId: string, noteId: string, remote: DriveFile, content: string): Promise<boolean> {
+    async createFromRemote(
+      accountId: string,
+      noteId: string,
+      remote: DriveFile,
+      content: string,
+      location: string | null,
+    ): Promise<boolean> {
       return rw(async () => {
         if (await database.notes.get(noteId)) return false
         const timestamp = now()
@@ -204,6 +225,8 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
           updatedAt: Date.parse(remote.modifiedTime ?? '') || timestamp,
           deletedAt: null,
           accountId,
+          folderId: location,
+          syncedFolderId: location,
           ...remoteBase(remote),
           syncStatus: 'synced',
           localVersion: 1,
@@ -217,14 +240,14 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
     },
 
     /**
-     * Applies remote content/title to a note with no local changes (also
+     * Applies remote content/title/folder to a note with no local changes (also
      * revives a synced tombstone restored elsewhere). Gives up if the note
      * changed since `expectedVersion`.
      */
     async applyRemote(
       noteId: string,
       expectedVersion: number,
-      next: { title: string; content: string; format?: NoteFormat },
+      next: { title: string; content: string; format?: NoteFormat; folderId?: string | null; keepDate?: boolean },
       remote: DriveFile,
     ): Promise<boolean> {
       return rw(async () => {
@@ -235,8 +258,10 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
           title: next.title,
           content: next.content,
           ...(next.format ? { format: next.format } : {}),
+          ...(next.folderId !== undefined ? { folderId: next.folderId, syncedFolderId: next.folderId } : {}),
           deletedAt: null,
-          updatedAt: Date.parse(remote.modifiedTime ?? '') || now(),
+          // Moving a note is not editing it.
+          ...(next.keepDate ? {} : { updatedAt: Date.parse(remote.modifiedTime ?? '') || now() }),
           ...remoteBase(remote),
           localVersion,
           syncedVersion: localVersion,
@@ -258,9 +283,10 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
     async mergeRemote(
       noteId: string,
       expectedVersion: number,
-      next: { title: string; content: string; format?: NoteFormat },
+      next: { title: string; content: string; format?: NoteFormat; folderId: string | null },
       remote: DriveFile,
       remoteContent: string | null,
+      location: string | null | undefined,
     ): Promise<boolean> {
       return rw(async () => {
         const note = await database.notes.get(noteId)
@@ -272,6 +298,8 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
           ...(next.format ? { format: next.format } : {}),
           ...remoteBase(remote),
           syncedContentHash: remoteContent !== null ? md5(remoteContent) : note.syncedContentHash,
+          folderId: next.folderId,
+          ...(location !== undefined ? { syncedFolderId: location } : {}),
           syncedTitle: identifyFile(remote, note).title,
           ...(changed ? { localVersion: note.localVersion + 1, updatedAt: now() } : {}),
           syncStatus: 'pending',
@@ -364,6 +392,7 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
     async relinkAfterFolderLoss(accountId: string): Promise<void> {
       await rw(async () => {
         const timestamp = now()
+        await folders.forgetRemote(accountId)
         for (const note of await database.notes.where('accountId').equals(accountId).toArray()) {
           const reset = {
             driveFileId: null,
@@ -373,6 +402,7 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
             remoteModifiedTime: null,
             syncedContentHash: null,
             syncedTitle: null,
+            syncedFolderId: null,
           }
           if (note.deletedAt !== null) {
             await database.notes.update(note.id, { ...reset, syncedVersion: note.localVersion, syncStatus: 'synced' })

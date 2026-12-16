@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { FileText, Search } from 'lucide-react'
 import { useWorkspace } from '@/app/providers/WorkspaceProvider'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
+import { folderIdOf, folderPath, subtreeIds } from '@/features/folders/folderRules'
 import { searchNotes } from '@/features/notes/searchNotes'
 import { cn } from '@/lib/utils'
 import { formatRelative } from '@/utils/date'
@@ -21,10 +22,19 @@ export function QuickOpenDialog() {
 }
 
 function QuickOpen() {
-  const { notes, openNote, setDialog } = useWorkspace()
+  const { notes, activeNote, folders, openNote, setDialog } = useWorkspace()
+  const { list: folderList, map: folderMap } = folders
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState(0)
-  const results = useMemo(() => searchNotes(notes ?? [], query).slice(0, 50), [notes, query])
+  // Every note by default; only the folder of the open note (and its subfolders) if asked.
+  const [onlyFolder, setOnlyFolder] = useState(false)
+  const openFolderId = activeNote?.folderId ?? null
+  const scope = openFolderId === null ? undefined : folderMap.get(openFolderId)
+  const scopeId = onlyFolder ? openFolderId : null
+  const results = useMemo(() => {
+    const ids = scopeId === null ? null : new Set<string | null>(subtreeIds(folderList, scopeId))
+    return searchNotes(ids ? (notes ?? []).filter((n) => ids.has(folderIdOf(n))) : (notes ?? []), query).slice(0, 50)
+  }, [notes, query, folderList, scopeId])
 
   const choose = (id: string | undefined) => {
     if (!id) return
@@ -65,6 +75,20 @@ function QuickOpen() {
           }}
         />
       </div>
+      {scope && (
+        <label className="flex min-w-0 cursor-pointer items-center gap-2 border-b px-3 py-2 text-xs text-muted-foreground">
+          <input
+            type="checkbox"
+            className="size-3.5 shrink-0 accent-primary"
+            checked={onlyFolder}
+            onChange={(e) => {
+              setOnlyFolder(e.target.checked)
+              setSelected(0)
+            }}
+          />
+          <span className="truncate">Só em {folderPath(folderMap, scope.id)}</span>
+        </label>
+      )}
       <ul id="quick-open-results" role="listbox" aria-label="Resultados" className="max-h-80 overflow-y-auto p-1.5">
         {results.length === 0 && (
           <li className="px-3 py-6 text-center text-sm text-muted-foreground">Nenhuma anotação encontrada.</li>
@@ -88,6 +112,9 @@ function QuickOpen() {
                 <span className="truncate text-sm">{note.title}</span>
                 <span className="ml-auto shrink-0 text-xs text-muted-foreground">{formatRelative(note.updatedAt)}</span>
               </div>
+              {folderList.length > 0 && (
+                <p className="truncate text-xs text-muted-foreground">{folderPath(folderMap, folderIdOf(note))}</p>
+              )}
               {snippet && <p className="truncate text-xs text-muted-foreground">{snippet}</p>}
             </div>
           </li>

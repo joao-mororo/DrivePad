@@ -1,5 +1,7 @@
 import { DrivePadDatabase } from '@/database/db'
+import { byId, folderIdOf, folderPath } from '@/features/folders/folderRules'
 import { createAccountsRepository } from '@/services/storage/accountsRepository'
+import { createFoldersRepository } from '@/services/storage/foldersRepository'
 import { createNotesRepository } from '@/services/storage/notesRepository'
 import { createSyncEngine } from '@/services/sync/syncEngine'
 import { createSyncStore } from '@/services/sync/syncStore'
@@ -20,6 +22,7 @@ export async function createDevice(drive: FakeDrive, user: DriveUser | null) {
   const api = drive.client(() => auth.getAccessToken())
   const accounts = createAccountsRepository(db, now)
   const notes = createNotesRepository(db, now)
+  const folders = createFoldersRepository(db, now)
   // Deterministic jitter; time advances on every call.
   const store = createSyncStore(db, now, () => 0.5)
   const engine = createSyncEngine({ drive: api, store, accounts, withLock: createMemoryLock() })
@@ -33,6 +36,7 @@ export async function createDevice(drive: FakeDrive, user: DriveUser | null) {
     auth,
     accounts,
     notes,
+    folders,
     store,
     get accountId() {
       return current?.permissionId ?? null
@@ -52,6 +56,21 @@ export async function createDevice(drive: FakeDrive, user: DriveUser | null) {
       await db.syncQueue.toCollection().modify({ nextAttemptAt: 0 })
     },
     note: (id: string) => db.notes.get(id),
+    /** Creates a folder in the signed-in account and returns its ID. */
+    async folder(name: string, parentId: string | null = null) {
+      const created = await folders.create({ name, parentId, accountId: current?.permissionId ?? null })
+      if (!created.ok) throw new Error(created.error)
+      return created.value.id
+    },
+    /** "Estudos / Bíblia / Gênesis" of every live note and "Estudos /" of every live folder, sorted. */
+    async tree() {
+      const live = byId(await folders.listActive())
+      const prefix = (id: string | null) => (id === null ? '' : `${folderPath(live, id)} / `)
+      return [
+        ...[...live.keys()].map((id) => `${folderPath(live, id)} /`),
+        ...(await notes.listActive()).map((n) => prefix(folderIdOf(n)) + n.title),
+      ].sort()
+    },
     async byTitle(title: string) {
       return db.notes.filter((n) => n.title === title).first()
     },

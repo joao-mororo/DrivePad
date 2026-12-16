@@ -1,10 +1,13 @@
-import type { DriveApi, NoteFileChanges } from '@/services/google/driveClient'
+import type { DriveApi, DriveMove, NoteFileChanges } from '@/services/google/driveClient'
 import {
   APP_FOLDER_MARKER,
   APP_FOLDER_NAME,
+  FOLDER_ID_KEY,
   FOLDER_MIME_TYPE,
+  isSubfolder,
   NOTE_ID_KEY,
   NOTE_MIME_TYPE,
+  SUBFOLDER_MARKER,
 } from '@/services/google/driveClient'
 import { AuthRequiredError, DriveApiError } from '@/services/google/driveErrors'
 import type { AuthorizeOptions } from '@/services/google/googleAuth'
@@ -13,6 +16,8 @@ import { md5 } from '@/utils/md5'
 
 interface StoredFile extends DriveFile {
   ownerId: string
+  /** Explicitly trashed (a file inside a trashed folder is also in the trash: see isTrashed). */
+  trashed: boolean
   parents: string[]
   /** drive.file semantics: the app only sees files it created. */
   createdByApp: boolean
@@ -36,6 +41,8 @@ export class FakeDrive {
   private failures: { method: Method; error: Error; afterApply: boolean }[] = []
   /** Runs while a request is "in flight", before Drive applies it (to simulate concurrent local edits). */
   onCall: ((method: Method) => void | Promise<void>) | null = null
+  /** Files that searches and listings do not show yet (Drive's index lags behind; reading by ID never does). */
+  readonly lagging = new Set<string>()
   private clock = Date.UTC(2026, 0, 1)
   private seq = 0
 
@@ -73,7 +80,7 @@ export class FakeDrive {
         f.createdByApp &&
         f.mimeType === FOLDER_MIME_TYPE &&
         f.appProperties?.[APP_FOLDER_MARKER.key] === APP_FOLDER_MARKER.value &&
-        (includeTrashed || !f.trashed),
+        (includeTrashed || !this.isTrashed(f)),
     )
   }
 
@@ -84,12 +91,31 @@ export class FakeDrive {
         f.ownerId === ownerId &&
         f.appProperties?.[NOTE_ID_KEY] &&
         (!folderId || f.parents.includes(folderId)) &&
-        (includeTrashed || !f.trashed),
+        (includeTrashed || !this.isTrashed(f)),
     )
   }
 
   noteFile(noteId: string): StoredFile | undefined {
-    return [...this.files.values()].find((f) => f.appProperties?.[NOTE_ID_KEY] === noteId && !f.trashed)
+    return [...this.files.values()].find((f) => f.appProperties?.[NOTE_ID_KEY] === noteId && !this.isTrashed(f))
+  }
+
+  /** A file is in the trash if it was trashed or if any folder above it was, as in Drive. */
+  isTrashed(file: StoredFile): boolean {
+    return file.trashed || file.parents.some((p) => this.files.has(p) && this.isTrashed(this.files.get(p)!))
+  }
+
+  /** Live DrivePad folders of a user, by name (the app folder itself excluded). */
+  subfolder(name: string): StoredFile | undefined {
+    return [...this.files.values()].find((f) => isSubfolder(f) && f.name === name && !this.isTrashed(f))
+  }
+
+  /** "Estudos/Bíblia/Gênesis.md" of every live note, sorted: the hierarchy as someone browsing Drive sees it. */
+  tree(ownerId: string): string[] {
+    const path = (file: StoredFile): string => {
+      const parent = this.files.get(file.parents[0])
+      return parent && isSubfolder(parent) ? `${path(parent)}/${file.name}` : file.name
+    }
+    return this.noteFiles(ownerId).map(path).sort()
   }
 
   count(method: Method, userId?: string): number {
@@ -102,13 +128,9 @@ export class FakeDrive {
     this.mutate(this.mustGet(fileId), changes)
   }
 
-  /** Trashing a folder trashes everything inside it, as in Drive. */
+  /** Trashing a folder puts everything inside it in the trash, as in Drive (see isTrashed). */
   userTrash(fileId: string) {
-    const file = this.mustGet(fileId)
-    this.mutate(file, { trashed: true })
-    if (file.mimeType === FOLDER_MIME_TYPE) {
-      for (const child of this.files.values()) if (child.parents.includes(fileId)) this.mutate(child, { trashed: true })
-    }
+    this.mutate(this.mustGet(fileId), { trashed: true })
   }
 
   /** Permanently deletes (emptied trash). */
@@ -117,7 +139,7 @@ export class FakeDrive {
   }
 
   userMove(fileId: string, newParent: string) {
-    this.mustGet(fileId).parents = [newParent]
+    this.mutate(this.mustGet(fileId), { move: { from: this.mustGet(fileId).parents[0], to: newParent } })
   }
 
   /** Who a token belongs to (for accountService's `identify`). */
@@ -149,11 +171,14 @@ export class FakeDrive {
       if (!file) throw new DriveApiError('not-found', 404, `File not found: ${id}`)
       return file
     }
+    const listed = (user: DriveUser, f: StoredFile) => visible(user, f.id) !== undefined && !this.lagging.has(f.id)
     const publicView = (file: StoredFile): DriveFile => {
       // Strip fake-only fields; what remains is what Drive's API returns.
       const { ownerId: _ownerId, createdByApp: _createdByApp, content: _content, appProperties, parents, ...rest } = file
       return {
         ...rest,
+        trashed: this.isTrashed(file),
+        explicitlyTrashed: file.trashed,
         parents: [...parents],
         ...(appProperties ? { appProperties: { ...appProperties } } : {}),
       }
@@ -183,7 +208,7 @@ export class FakeDrive {
       listChildren: (folderId, options) =>
         call('listChildren', [folderId, options], (user) =>
           [...this.files.values()]
-            .filter((f) => visible(user, f.id) && !f.trashed && f.parents.includes(folderId))
+            .filter((f) => listed(user, f) && !this.isTrashed(f) && f.parents.includes(folderId))
             .slice(0, options?.pageSize ?? Infinity)
             .map(publicView),
         ),
@@ -191,16 +216,16 @@ export class FakeDrive {
         call('trash', [id], (user) => {
           this.mutate(mustSee(user, id), { trashed: true })
         }),
-      listFolderFiles: (folderId) =>
-        call('listFolderFiles', [folderId], (user) =>
-          [...this.files.values()].filter((f) => visible(user, f.id) && f.parents.includes(folderId)).map(publicView),
+      listFolderFiles: (folderIds) =>
+        call('listFolderFiles', [folderIds], (user) =>
+          [...this.files.values()].filter((f) => listed(user, f) && f.parents.some((p) => folderIds.includes(p))).map(publicView),
         ),
       findNoteFile: (folderId, noteId) =>
         call('findNoteFile', [folderId, noteId], (user) => {
           const matches = [...this.files.values()].filter(
-            (f) => visible(user, f.id) && f.parents.includes(folderId) && f.appProperties?.[NOTE_ID_KEY] === noteId,
+            (f) => listed(user, f) && f.parents.includes(folderId) && f.appProperties?.[NOTE_ID_KEY] === noteId,
           )
-          const file = matches.find((f) => !f.trashed) ?? matches[0]
+          const file = matches.find((f) => !this.isTrashed(f)) ?? matches[0]
           return file ? publicView(file) : null
         }),
       createNoteFile: (folderId, { noteId, name, content, mimeType = NOTE_MIME_TYPE }) =>
@@ -224,10 +249,30 @@ export class FakeDrive {
         call('downloadContent', [fileId], (user) => mustSee(user, fileId).content ?? ''),
       moveFile: (fileId, from, to) =>
         call('moveFile', [fileId, from, to], (user) => {
-          const file = mustSee(user, fileId)
-          file.parents = [...file.parents.filter((p) => p !== from), to]
-          return publicView(this.mutate(file, {}))
+          return publicView(this.mutate(mustSee(user, fileId), { move: { from, to } }))
         }),
+      listSubfolders: () =>
+        call('listSubfolders', [], (user) => [...this.files.values()].filter((f) => listed(user, f) && isSubfolder(f)).map(publicView)),
+      findSubfolders: (folderId) =>
+        call('findSubfolders', [folderId], (user) =>
+          [...this.files.values()].filter((f) => listed(user, f) && f.appProperties?.[FOLDER_ID_KEY] === folderId).map(publicView),
+        ),
+      createSubfolder: (parentId, { folderId, name }) =>
+        call('createSubfolder', [parentId, folderId, name], (user) => {
+          mustSee(user, parentId)
+          return publicView(
+            this.store({
+              name,
+              mimeType: FOLDER_MIME_TYPE,
+              parents: [parentId],
+              appProperties: { [SUBFOLDER_MARKER.key]: SUBFOLDER_MARKER.value, [FOLDER_ID_KEY]: folderId },
+              ownerId: user.permissionId,
+              createdByApp: true,
+            }),
+          )
+        }),
+      updateFolder: (id, changes) =>
+        call('updateFolder', [id, changes], (user) => publicView(this.mutate(mustSee(user, id), changes))),
     }
   }
 
@@ -237,7 +282,15 @@ export class FakeDrive {
     return file
   }
 
-  private mutate(file: StoredFile, { content, ...metadata }: NoteFileChanges): StoredFile {
+  private reparent(file: StoredFile, { from, to }: DriveMove) {
+    for (let at: StoredFile | undefined = this.files.get(to); at; at = this.files.get(at.parents[0])) {
+      if (at.id === file.id) throw new DriveApiError('permission', 403, 'A folder cannot be moved into its own descendant', 'cyclicMembershipsNotAllowed')
+    }
+    file.parents = [...file.parents.filter((p) => p !== from && p !== to), to]
+  }
+
+  private mutate(file: StoredFile, { content, move, ...metadata }: NoteFileChanges): StoredFile {
+    if (move) this.reparent(file, move)
     this.clock += 1000
     Object.assign(file, metadata)
     if (content !== undefined) {

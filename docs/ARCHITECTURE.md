@@ -29,6 +29,8 @@ interface Note {
   createdAt: number       // epoch ms
   updatedAt: number
   deletedAt: number | null   // tombstone (exclusão lógica)
+  folderId?: string | null       // pasta (seção 10); null ou ausente = raiz
+  syncedFolderId?: string | null // pasta na última sincronização
   driveFileId: string | null
   syncStatus: SyncStatus
   localVersion: number    // +1 a cada alteração local (conteúdo, título, exclusão)
@@ -40,7 +42,8 @@ interface Note {
 
 interface SyncQueueItem {
   id?: number             // auto-incremento
-  noteId: string
+  noteId: string          // ID da nota ou da pasta
+  entity?: 'folder'       // ausente = nota
   operation: 'upsert' | 'delete'
   createdAt: number
   retryCount: number
@@ -52,7 +55,7 @@ interface SyncQueueItem {
 interface Settings {
   id: 'app'
   theme: 'light' | 'dark' | 'system'
-  preferences: { wordWrap; fontSize; showStatusBar; sidebarOpen; lastOpenedNoteId }
+  preferences: { wordWrap; fontSize; showStatusBar; sidebarOpen; lastOpenedNoteId; expandedFolders }
 }
 ```
 
@@ -90,6 +93,7 @@ O plano original desta seção foi substituído pela implementação descrita na
 - **Fase 1: fundação e editor local.** Concluída (ver seção 6).
 - **Fase 2: Google.** Concluída: autenticação e pasta do DrivePad (seção 7), sincronização bidirecional, fila persistente, conflitos e versões guardadas (seção 8, banco versão 3).
 - **Fase 3: PWA.** Concluída: manifest, ícones próprios, precache do app shell, atualização controlada pelo usuário e instalação nativa. Detalhes em [PWA.md](PWA.md).
+- **Pastas.** Concluída: hierarquia local e no Drive (seção 10, banco versão 4).
 - **Fase 4: refinamento.** Busca no conteúdo, histórico de revisões, limpeza de tombstones, testes de cenários de falha.
 
 ## 6. Decisões da Fase 1
@@ -115,7 +119,7 @@ Configurações ─► accountService.connect()            (gesto do usuário)
                          └─ accountsRepository.setFolder(id, folderId)
 ```
 
-- `services/google/driveClient.ts` tem uma superfície **estreita** de propósito. Fora da pasta, a única consulta possível é a busca pela própria pasta (pelo marcador). Toda listagem de arquivos exige o ID da pasta (`'<id>' in parents`), e os IDs são validados antes de entrar na query, para impedir injeção.
+- `services/google/driveClient.ts` tem uma superfície **estreita** de propósito. Fora da pasta, as únicas consultas possíveis são as buscas por marcadores privados do app: a da própria pasta e a das subpastas criadas pelo DrivePad. Toda listagem de arquivos exige o ID da pasta (`'<id>' in parents`), e os IDs são validados antes de entrar na query, para impedir injeção.
 - O motor de sincronização (seção 8) obtém o `folderId` por `ensure()` a cada execução e nunca consulta nada fora dele.
 - Ao abrir o app, a conta lembrada volta como `needs-auth`, **sem popup e sem rede** (offline first). O usuário reautoriza com um clique quando quiser sincronizar. Essa restauração só vale se o estado ainda for `disconnected`: uma leitura lenta do IndexedDB nunca sobrescreve uma conexão feita nesse meio-tempo.
 
@@ -211,7 +215,7 @@ Cada execução é para uma conta e roda sob o lock `drivepad:sync`, um único e
 1. **Pasta:** `appFolder.ensure()`.
    - Se a pasta foi removida (`lostFolderId`), as notas da conta são **reenviadas** para a nova pasta. Não interpretamos isso como "apagar todas as notas".
    - Pastas duplicadas com arquivos têm os arquivos movidos para a canônica.
-2. **Pull:** lista a pasta (inclusive a lixeira) e reconcilia cada arquivo com `appProperties.drivepadNoteId` (ver 8.5).
+2. **Pull:** lê a árvore de pastas (seção 10.4), lista as notas de todas elas (inclusive na lixeira) e reconcilia cada arquivo com `appProperties.drivepadNoteId` (ver 8.5).
 3. **Push:** processa a fila. Cada operação é marcada `processing` e tem a tentativa contada **antes** de executar. Ela só sai da fila depois que o Drive confirma e a nota continua na versão enviada.
 4. **Erros:**
    - Rede, 5xx e 429: backoff exponencial com jitter (até 1 h), e a execução para.
@@ -273,7 +277,7 @@ O agendador decide *quando* rodar o motor e não depende da interface:
 - Entre a verificação (`files.get`) e o upload, outro dispositivo pode gravar, e o último upload vence no Drive. A janela é de uma requisição. O Drive guarda revisões anteriores de arquivos binários/texto (cerca de 30 dias ou 100 revisões), por onde é possível recuperar. **Não prometemos eliminar essa corrida.**
 - Editar a mesma nota em duas abas do mesmo navegador continua sendo "última gravação local vence" (R7). A versão substituída fica em Versões guardadas quando a aba que gravou tinha digitação pendente.
 - O token do Google fica só em memória (sem refresh token em SPA) e não é renovado automaticamente. Depois de recarregar a página, de um descarte da aba pelo navegador ou de o sistema encerrar o PWA, e também ao fim da validade do token (cerca de 1 h), a sincronização espera um clique para renovar. A edição local não é afetada.
-- Arquivos movidos para fora da pasta DrivePad são tratados como removidos (conflito se houver alteração local; caso contrário, a nota vira tombstone com cópia guardada).
+- Arquivos movidos para fora da pasta DrivePad, ou para uma subpasta criada à mão (invisível para o app), são tratados como removidos (conflito se houver alteração local; caso contrário, a nota vira tombstone com cópia guardada).
 - Todos os dispositivos precisam usar o mesmo Client ID: `appProperties` são visíveis só ao projeto OAuth que as gravou.
 
 ## 9. Markdown e modos de edição
@@ -351,3 +355,81 @@ A versão antiga monta o nome como `${título}.txt` e, a cada envio, corrige o n
 - O app novo não devolve o nome sozinho. Com uma versão antiga ainda em uso, as duas renomeariam o arquivo sem parar. O nome volta a `.md` quando a nota é renomeada no app novo.
 - **Reconhecimento:** um dispositivo que recebeu a nota na versão antiga a registrou como texto, com o título "nota.md". No início de cada sincronização, `recognizeMarkdown()` corrige as notas cujo último nome conhecido no Drive termina em `.md` (ou `.markdown`). Só mudam formato e título locais, inclusive os guardados no conflito e na base de comparação. Conteúdo, datas, versões, hash e fila ficam iguais, e nada é enviado ao Drive. Repetir não tem efeito.
 - Uma nota que o dispositivo já conhecia como `nota.md.txt` continua como texto: pelo nome, ela pode ser uma nota antiga chamada "nota.md".
+
+## 10. Pastas
+
+### 10.1 Modelo (banco versão 4)
+
+```ts
+interface Folder {
+  id: string                 // UUID, o mesmo em todos os dispositivos
+  name: string
+  parentId: string | null    // null = raiz (a própria pasta DrivePad)
+  accountId: string | null   // null = só neste dispositivo
+  createdAt; updatedAt; deletedAt
+  syncStatus: 'pending' | 'synced'
+  // Base de três vias, gravada quando o Drive confirma:
+  driveFolderId; remoteName; remoteVersion; syncedName; syncedParentId
+}
+```
+
+- A hierarquia é feita de **IDs**, nunca de nomes ou caminhos. As regras puras ficam em `features/folders/folderRules.ts`, sem recursão.
+- A migração só **acrescenta** a tabela `folders` e um índice em `notes`. Nenhuma nota é reescrita: `folderId` ausente significa raiz. Nada entra na fila, nada é enviado. Uma janela ainda aberta na versão anterior continua gravando.
+- Uma pasta está pendente quando difere da base (`name ≠ syncedName`, `parentId ≠ syncedParentId` ou sem `driveFolderId`).
+- Limites: 50 níveis (o Drive aceita 100) e nomes únicos entre irmãs, sem diferenciar maiúsculas.
+
+### 10.2 Regras
+
+- **Toda nota nova nasce na raiz**, exceto a criada por **Novo arquivo** no menu de uma pasta. A regra da raiz vale também para cópias ("Duplicar", "Manter as duas") e versões restauradas como nota nova. Desfazer uma exclusão devolve a nota à pasta dela, se ainda existir.
+- **Novo arquivo** usa o mesmo fluxo de criação, com a pasta de destino. A nota pertence à conta da pasta, como uma subpasta: dentro de uma pasta só local, ela também fica só local. Se a pasta foi excluída nesse meio-tempo, a nota vai para a raiz.
+- Pastas não são selecionáveis: clicar na linha só abre ou fecha. **Nova pasta** cria na raiz; **Nova subpasta**, no menu, dentro da pasta.
+- Mover muda só o lugar: ID, texto, data de edição, histórico e arquivo do Drive continuam os mesmos.
+- Recusados: mover uma pasta para ela mesma ou para uma descendente, nome repetido no destino, pasta de outra conta.
+- Uma nota que sincroniza, ao entrar numa pasta só local, faz essa pasta (e as de cima) sincronizar também. O contrário não acontece: uma nota local continua local dentro de uma pasta sincronizada.
+
+### 10.3 No Drive
+
+Cada pasta é uma pasta real do Drive, com `appProperties: { drivepad: 'folder', drivepadFolderId: <uuid> }`. Mover usa `addParents`/`removeParents`, sem reenviar conteúdo. Edição, nome e lugar de uma nota vão na mesma requisição.
+
+### 10.4 Sincronização
+
+**Pull** (`services/sync/remoteTree.ts`, `folderStore.ts`):
+
+1. Uma única busca traz todas as pastas do app (inclusive na lixeira). As alcançáveis a partir da pasta DrivePad formam a árvore viva.
+2. As notas de todas as pastas são listadas em grupos de 40, sem uma consulta por pasta.
+3. As pastas são aplicadas numa transação, comparando campo a campo com a base, e a hierarquia é conferida (`repairHierarchy`).
+4. As notas são reconciliadas (seção 8.5). Notas cuja pasta deixou de existir vão para a raiz.
+
+**Push**: pastas criadas, renomeadas ou movidas (pais primeiro) → notas → exclusões de pastas (de dentro para fora). Uma nota espera a pasta dela: nunca é criada em outro lugar.
+
+| Situação | Resultado |
+|---|---|
+| Movida ou renomeada em dois lugares | Vale a alteração local de quem sincroniza por último |
+| Editada em um lugar e movida em outro | As duas mudanças valem, sem conflito |
+| A movida para B aqui, B movida para A lá | O movimento ainda não enviado é descartado |
+| Mesmo nome criado offline em dois dispositivos | As duas ficam; uma vira "Nome 2", a mesma em todos |
+| Pasta excluída aqui, nota ou subpasta nova nela lá | A nota ou subpasta vai para a raiz |
+| Resposta perdida ao criar | A pasta ou o arquivo é reconhecido pelo ID e adotado |
+| Pasta DrivePad perdida | A hierarquia é recriada na pasta nova |
+
+A busca do Drive pode demorar a refletir mudanças. Por isso uma pasta ou nota que falta na listagem é conferida com `files.get` antes de ser considerada removida, e uma listagem mais antiga que a base é ignorada.
+
+### 10.5 Exclusão
+
+1. Numa transação local, as notas da pasta e das subpastas vão para a raiz e as pastas viram tombstones.
+2. No Drive, as notas saem primeiro. Cada pasta só vai para a **lixeira** depois de o app conferir que está vazia. Se algo falhar no meio, a próxima sincronização continua de onde parou.
+3. Se uma nota entrar entre a conferência e a exclusão, ela é tirada da lixeira e vai para a raiz. O mesmo vale quando alguém manda uma pasta para a lixeira pelo site do Drive: **excluir uma pasta nunca exclui notas**. Uma nota mandada sozinha para a lixeira continua sendo uma exclusão.
+
+### 10.6 Interface
+
+- `features/folders/treeRows.ts` transforma pastas e notas numa lista plana de linhas visíveis. As linhas são memorizadas: digitar não redesenha a árvore.
+- O arrastar e soltar é o nativo do navegador, sem dependência nova, com um tipo de dado próprio (soltar no editor não faz nada). Parar sobre uma pasta fechada só a abre. Em telas de toque o arrastar é desligado, e o caminho é o menu ("Mover para…").
+- As pastas abertas ficam nas preferências do dispositivo e não sincronizam.
+
+### 10.7 Limitações
+
+- **Pastas e arquivos criados à mão no Drive não aparecem** (escopo `drive.file`). Um arquivo de outro programa dentro de uma pasta do DrivePad também é invisível para o app: a pasta pode parecer vazia e ir para a lixeira com ele. É recuperável por 30 dias.
+- **Versões anteriores do app não conhecem subpastas.** Num dispositivo desatualizado, notas que foram para uma pasta aparecem como removidas (com cópia em Versões guardadas). Os arquivos do Drive não são tocados, e as notas voltam quando o dispositivo é atualizado. Atualize todos os dispositivos antes de organizar em pastas.
+- O Drive não tem escrita condicional. Dois dispositivos mudando a mesma pasta no mesmo instante podem levar mais de uma sincronização para concordar. Não é uma consistência instantânea.
+- Uma nota em conflito dentro de uma pasta excluída segura a remoção da pasta no Drive até o conflito ser resolvido.
+- O nome das notas continua único no app inteiro, não por pasta.

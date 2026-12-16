@@ -1,4 +1,6 @@
 import { NoteEditor } from '@/components/editor/NoteEditor'
+import { FolderDialogs } from '@/components/folders/FolderDialogs'
+import { MoveDialog } from '@/components/folders/MoveDialog'
 import { Sidebar } from '@/components/layout/Sidebar'
 import { TopBar } from '@/components/layout/TopBar'
 import { QuickOpenDialog } from '@/components/notes/QuickOpenDialog'
@@ -26,6 +28,8 @@ export function AppLayout() {
       </div>
       <QuickOpenDialog />
       <RenameNoteDialog />
+      <FolderDialogs />
+      <MoveDialog />
       <SettingsDialog />
       <ConflictDialog />
       <RevisionsDialog />

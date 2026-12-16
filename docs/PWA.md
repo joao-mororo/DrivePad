@@ -87,7 +87,7 @@ Offline, as alterações ficam na fila e aguardam conexão e autorização váli
 
 ## Testes executados
 
-**Automatizados (Vitest):** 176 testes.
+**Automatizados (Vitest), na conclusão da fase PWA:** 176 testes.
 - Novos:
   - `updateGuard.test.ts`: grava antes de recarregar; recusa recarregar se não conseguir gravar; espera a sincronização; não espera para sempre; grava a digitação feita durante a espera.
   - `install.test.ts`: detecção de Edge, Chrome, Firefox, Android, iPhone, iPadOS e Safari no Mac.

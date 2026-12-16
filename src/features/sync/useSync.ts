@@ -23,16 +23,20 @@ export function useCurrentAccount(): DriveAccount | null {
 export interface AccountSyncSummary {
   /** Notes of the account with changes not yet confirmed by Drive. */
   pending: number
+  /** Folders created, renamed, moved or deleted here and not yet in Drive. */
+  pendingFolders: number
   /** Notes waiting for a conflict decision (deleted ones included). */
   conflicts: Note[]
 }
 
 export function useAccountSyncSummary(accountId: string | null): AccountSyncSummary | undefined {
   return useLiveQuery(async () => {
-    if (!accountId) return { pending: 0, conflicts: [] }
+    if (!accountId) return { pending: 0, pendingFolders: 0, conflicts: [] }
     const notes = await db.notes.where('accountId').equals(accountId).toArray()
+    const folders = await db.folders.toArray()
     return {
       pending: notes.filter((n) => n.syncStatus !== 'conflict' && n.localVersion > n.syncedVersion).length,
+      pendingFolders: folders.filter((f) => f.accountId === accountId && f.syncStatus === 'pending').length,
       conflicts: notes.filter((n) => n.syncStatus === 'conflict').sort((a, b) => b.updatedAt - a.updatedAt),
     }
   }, [accountId])

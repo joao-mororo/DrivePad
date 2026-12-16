@@ -2,9 +2,9 @@ import type { DrivePadDatabase } from '@/database/db'
 import type { SyncOperation, SyncQueueItem } from '@/types/note'
 
 /**
- * Adds (or coalesces) the sync operation for a note.
+ * Adds (or coalesces) the sync operation for a note or a folder.
  *
- * There is at most one queue item per note (unique index on `noteId`): the
+ * There is at most one queue item per note or folder (unique index on `noteId`): the
  * latest intent wins (`delete` replaces `upsert` and vice versa). Must be called
  * inside a transaction that includes `syncQueue`, together with the note write,
  * so the two can never get out of step.
@@ -14,6 +14,7 @@ export async function enqueue(
   noteId: string,
   operation: SyncOperation,
   now: number,
+  entity?: 'folder',
 ): Promise<void> {
   const existing = await database.syncQueue.where('noteId').equals(noteId).first()
   if (existing?.id !== undefined) {
@@ -30,6 +31,7 @@ export async function enqueue(
   }
   const item: SyncQueueItem = {
     noteId,
+    ...(entity ? { entity } : {}),
     operation,
     createdAt: now,
     retryCount: 0,

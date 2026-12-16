@@ -1,40 +1,13 @@
-import { FilePlus2, PanelLeftClose } from 'lucide-react'
+import { FilePlus2, FolderPlus, PanelLeftClose } from 'lucide-react'
 import { useWorkspace } from '@/app/providers/WorkspaceProvider'
-import { toast } from 'sonner'
-import { NoteListItem, type NoteBadge } from '@/components/notes/NoteListItem'
-import { useCurrentAccount } from '@/features/sync/useSync'
-import { notesRepository } from '@/services/storage/notesRepository'
-import type { DriveAccount } from '@/types/google'
-import type { Note } from '@/types/note'
+import { NoteTree } from '@/components/folders/NoteTree'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { shortcut } from '@/utils/platform'
 
-/** Only meaningful states are flagged; with no account, nothing (everything is local). */
-function badgeFor(note: Note, accountId: string | null): NoteBadge {
-  if (note.syncStatus === 'conflict') return 'conflict'
-  if (accountId === null) return null
-  if (note.accountId === null) return 'local-only'
-  return note.accountId !== accountId ? 'other-account' : null
-}
-
-async function link(noteId: string, account: DriveAccount) {
-  try {
-    if (await notesRepository.linkToAccount([noteId], account.accountId)) {
-      toast.success(`A anotação será sincronizada com ${account.email}.`)
-    }
-  } catch (error) {
-    console.error('Linking failed', error)
-    toast.error('Não foi possível vincular a anotação.')
-  }
-}
-
 export function Sidebar() {
-  const { notes, activeNote, openNote, createNote, deleteNote, duplicateNote, setDialog, sidebarOpen, setSidebarOpen, isMobile } =
-    useWorkspace()
-
-  const account = useCurrentAccount()
+  const { notes, createNote, setDialog, sidebarOpen, setSidebarOpen, isMobile } = useWorkspace()
 
   if (!sidebarOpen) return null
 
@@ -70,6 +43,19 @@ export function Sidebar() {
           </Tooltip>
           <Tooltip>
             <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Nova pasta"
+                onClick={() => setDialog({ type: 'folder-create', parentId: null })}
+              >
+                <FolderPlus />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Nova pasta</TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger asChild>
               <Button variant="ghost" size="icon-sm" aria-label="Recolher painel" onClick={() => setSidebarOpen(false)}>
                 <PanelLeftClose />
               </Button>
@@ -78,35 +64,7 @@ export function Sidebar() {
           </Tooltip>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
-          {notes && notes.length === 0 ? (
-            <p className="px-3 py-6 text-center text-sm text-muted-foreground">
-              Nenhuma anotação ainda.
-              <br />
-              Comece a escrever ao lado.
-            </p>
-          ) : (
-            <ul className="flex flex-col gap-px">
-              {notes?.map((note) => (
-                <NoteListItem
-                  key={note.id}
-                  note={note}
-                  active={note.id === activeNote?.id}
-                  badge={badgeFor(note, account?.accountId ?? null)}
-                  link={
-                    account && note.accountId === null
-                      ? { label: `Sincronizar com ${account.email}`, onSelect: () => void link(note.id, account) }
-                      : undefined
-                  }
-                  onOpen={() => openNote(note.id)}
-                  onRename={() => setDialog({ type: 'rename', noteId: note.id })}
-                  onDuplicate={() => void duplicateNote(note.id)}
-                  onDelete={() => void deleteNote(note.id)}
-                />
-              ))}
-            </ul>
-          )}
-        </div>
+        <NoteTree />
       </nav>
     </>
   )
