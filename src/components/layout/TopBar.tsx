@@ -1,6 +1,7 @@
 import { PanelLeftOpen, Settings } from 'lucide-react'
 import { useWorkspace } from '@/app/providers/WorkspaceProvider'
 import { AppMenu } from '@/components/layout/AppMenu'
+import { EditedIndicator } from '@/components/notes/EditedIndicator'
 import { SyncIndicator } from '@/components/sync/SyncIndicator'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -21,9 +22,13 @@ export function TopBar() {
           <TooltipContent>Mostrar anotações</TooltipContent>
         </Tooltip>
       )}
-      <AppMenu />
-      <div className="ml-auto flex items-center gap-0.5">
+      <div className="shrink-0">
+        <AppMenu />
+      </div>
+      {/* The state of the document. Only the time of the last edit gives way: the menus never do. */}
+      <div className="ml-auto flex min-w-0 items-center *:shrink-0 sm:gap-0.5 *:data-edited:shrink">
         <SyncIndicator />
+        <EditedIndicator />
         <Tooltip>
           <TooltipTrigger asChild>
             <Button variant="ghost" size="icon-sm" aria-label="Configurações" onClick={() => setDialog({ type: 'settings' })}>

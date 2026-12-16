@@ -258,3 +258,87 @@ describe('visual mode', () => {
     expect(await db.noteRevisions.toArray()).toMatchObject([{ content: 'base de outro lugar', format: 'markdown' }])
   })
 })
+
+describe('title and tools in one bar', () => {
+  const bar = () => document.querySelector<HTMLElement>('section[aria-label=Editor] > header')!
+  const tools = () => [...bar().querySelectorAll('[role=toolbar] button')].map((b) => b.getAttribute('aria-label'))
+  const tool = (label: string) => bar().querySelector<HTMLButtonElement>(`[role=toolbar] [aria-label="${label}"]`)!
+  const menuItems = () => [...document.querySelectorAll<HTMLElement>('[role=menu] [role^=menuitem]')]
+  const openMenu = async (label: string) => {
+    await act(async () => void tool(label).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
+    await waitFor(() => menuItems().length > 0, 'the menu')
+  }
+  const pick = async (text: string) => {
+    await act(async () => menuItems().find((i) => i.textContent!.trim().startsWith(text))!.click())
+    await waitFor(() => menuItems().length === 0, 'the menu to close')
+  }
+  let width = 0
+  beforeEach(() => {
+    // jsdom has no layout. Only the bar is measured: the window is as wide as ever.
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this === bar() ? width : 0
+    })
+  })
+  afterEach(() => void vi.restoreAllMocks())
+
+  it.each([
+    [844, ['Título', 'Negrito', 'Itálico', 'Tachado', 'Código', 'Lista', 'Lista numerada', 'Checklist', 'Citação', 'Link', 'Inserir'], null],
+    [512, ['Título', 'Negrito', 'Itálico', 'Lista', 'Checklist', 'Link', 'Mais formatação'], ['Tachado', 'Código', 'Lista numerada', 'Citação']],
+    [390, ['Título', 'Negrito', 'Itálico', 'Checklist', 'Mais formatação'], ['Tachado', 'Código', 'Lista', 'Lista numerada', 'Citação', 'Link']],
+    [320, ['Título', 'Negrito', 'Mais formatação'], ['Itálico', 'Tachado', 'Código', 'Lista', 'Lista numerada', 'Checklist', 'Citação', 'Link']],
+  ])('%i px: what does not fit is in "Mais formatação"', async (w, visible, hidden) => {
+    width = w
+    await notesRepository.create({ content: 'um' })
+    await render()
+    await waitFor(() => tools().length > 0, 'the tools')
+    expect(tools()).toEqual(visible)
+    if (!hidden) return
+    await openMenu('Mais formatação')
+    expect(menuItems().map((i) => i.textContent!.trim().replace(/Ctrl.*/, '').trim())).toEqual([...hidden, 'Tabela', 'Bloco de código', 'Separador'])
+  })
+
+  it('the tools in the menu work, show their state, and Link opens its dialog', async () => {
+    width = 320
+    await notesRepository.create({ content: 'um' })
+    await render()
+    await waitFor(() => tools().length > 0, 'the tools')
+    await act(async () => cm()!.dispatch({ selection: { anchor: 0, head: 2 } }))
+    await openMenu('Mais formatação')
+    await pick('Itálico')
+    expect(cm()!.state.doc.toString()).toMatch(/^([*_])um\1$/)
+    expect(tool('Mais formatação').className).toContain('text-primary')
+    await openMenu('Mais formatação')
+    expect(menuItems()[0].getAttribute('aria-checked')).toBe('true')
+    await pick('Link')
+    await waitFor(() => document.querySelector('[role=dialog]') !== null, 'the link dialog')
+    expect(document.querySelector('[role=dialog]')!.textContent).toContain('Adicionar link')
+  })
+
+  it('every mode has the same bar, with tools only where there is formatting, always after the title', async () => {
+    width = 844
+    const title = 'Um título bem longo '.repeat(5).trim()
+    const md = await notesRepository.create({ title, content: 'um' })
+    const txt = await notesRepository.create({ title: 'compras', content: 'dois', format: 'text' })
+    await render()
+    await act(async () => ws.openNote(txt.id))
+    await waitFor(() => textarea()?.value === 'dois', 'the plain editor')
+    const first = bar()
+    const look = first.className
+    expect(tools()).toEqual([])
+    await act(async () => ws.openNote(md.id))
+    await waitFor(() => tools().length > 0, 'the tools')
+    const name = bar().querySelector<HTMLElement>(':scope > button')!
+    expect(name.title).toBe(`${title}\nRenomear (F2)`)
+    expect(name.className).toContain('truncate')
+    expect(name.compareDocumentPosition(tool('Título')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    await setMode('markdown')
+    expect(tools()).toEqual([])
+    expect([bar(), bar().className]).toEqual([first, look])
+    expect(look).toContain('h-9')
+    expect(look).toContain('pointer-coarse:h-10')
+    await act(async () => bar().querySelector<HTMLElement>(':scope > button')!.click())
+    expect(ws.dialog).toEqual({ type: 'rename', noteId: md.id })
+    // Said once, in the top bar.
+    expect(document.querySelector('section[aria-label=Editor]')!.textContent).not.toContain('Editado')
+  })
+})

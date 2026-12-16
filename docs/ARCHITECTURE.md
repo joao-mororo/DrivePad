@@ -261,6 +261,7 @@ O agendador decide *quando* rodar o motor e não depende da interface:
 
 ### 8.6.2 Interface
 
+- A barra superior reúne os menus e, à direita, o estado do documento: este indicador e, ao lado, quando a nota aberta foi editada (`EditedIndicator`). Em telas estreitas ele mostra só o tempo e, abaixo de 410 px, só um ícone; os menus nunca encolhem.
 - **Indicador** (barra superior), com estados reais: Salvo localmente, Aguardando sincronização, Sincronizando, Sincronizado, Offline/Aguardando conexão, Erro de sincronização, Conexão expira em breve, Sincronização pausada, Reautorização necessária e Conflito detectado. Os estados de erro e de conflito são clicáveis; nos três de conexão, o clique já inicia a renovação.
 - **Faixa no editor** para a nota em conflito, com "Resolver…". Ela não bloqueia a digitação.
 - **Lista de notas:** ícones para conflito, "só neste dispositivo" e "vinculada a outra conta".
@@ -305,6 +306,8 @@ O documento é sempre o texto Markdown, salvo e sincronizado como foi escrito. N
 - Ao trocar de modo, `useEditorSession` entrega ao novo editor o texto **que está na tela**, com o cursor, e não o último salvo. A troca não marca a nota como alterada. O histórico de desfazer recomeça: o do textarea pertence ao navegador, que não permite lê-lo nem preenchê-lo, e reaplicar um histórico sobre um texto alterado no outro modo poderia corromper a nota.
 - Se o editor visual não puder ser carregado, a nota continua aberta no textarea, com um aviso. O service worker guarda esse código na instalação, então o modo visual abre offline mesmo na primeira vez.
 - A preferência fica em `settings.preferences.editorMode`, só neste dispositivo. O padrão vale apenas para quem não tem esse valor salvo; `withDefaults()` nunca substitui um valor existente. O editor só é escolhido depois que a preferência é lida, para que o padrão não apareça por um instante a quem escolheu o outro modo.
+
+**Barra do editor.** Título e ferramentas dividem uma barra de 36 px (40 px, com botões de 32 px, quando `pointer: coarse`). A barra é do `NoteEditor` e existe em todos os modos, com a mesma altura; o `VisualEditor` desenha as ferramentas nela por um portal (`toolbarSlot`), sempre depois do título. A largura da própria barra, e não a da janela, decide quantas aparecem (`FormatToolbar`: 640, 440 e 360 px); as outras vão para **Mais formatação**.
 
 ### 9.3 Por que CodeMirror 6
 

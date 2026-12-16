@@ -4,17 +4,17 @@ import { TriangleAlert } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useWorkspace } from '@/app/providers/WorkspaceProvider'
 import { FindBar } from '@/components/editor/FindBar'
-import { SourceEditor, type EditorViewProps } from '@/components/editor/SourceEditor'
+import { SourceEditor } from '@/components/editor/SourceEditor'
+import type { VisualEditorProps } from '@/components/editor/VisualEditor'
 import { StatusBar } from '@/components/layout/StatusBar'
 import type { CaretInfo, EditorSurface } from '@/editor/surface'
 import { formatOf } from '@/features/notes/noteRules'
 import { useSettings } from '@/features/settings/useSettings'
 import { useEditorSession } from '@/hooks/useEditorSession'
-import { formatFull, formatRelative } from '@/utils/date'
 
 /** Loads the visual editor the first time it is needed (from the app's own cache when offline). Null until it is ready. */
-function useVisualEditor(enabled: boolean): ComponentType<EditorViewProps> | null {
-  const [component, setComponent] = useState<ComponentType<EditorViewProps> | null>(null)
+function useVisualEditor(enabled: boolean): ComponentType<VisualEditorProps> | null {
+  const [component, setComponent] = useState<ComponentType<VisualEditorProps> | null>(null)
   const [failed, setFailed] = useState(false)
   useEffect(() => {
     if (!enabled || component || failed) return
@@ -54,6 +54,8 @@ export function NoteEditor() {
   } = useWorkspace()
   const { settings, loaded } = useSettings()
   const { editorMode, wordWrap, fontSize, showStatusBar } = settings.preferences
+  /** Where the editor in use puts its tools: next to the title. */
+  const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null)
   const [surface, setSurface] = useState<EditorSurface | null>(null)
   const [caret, setCaret] = useState<CaretInfo>({ line: 1, column: 1, length: 0 })
 
@@ -128,24 +130,21 @@ export function NoteEditor() {
 
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-editor" aria-label="Editor">
-      <header className="flex h-9 shrink-0 items-center gap-3 border-b px-4">
+      <header className="flex h-9 shrink-0 items-center gap-4 border-b px-4 pointer-coarse:h-10">
         {activeNote ? (
-          <>
-            <button
-              type="button"
-              className="min-w-0 truncate rounded-sm px-1 -mx-1 text-sm font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-              title="Renomear (F2)"
-              onClick={() => setDialog({ type: 'rename', noteId: activeNote.id })}
-            >
-              {nameOf(activeNote)}
-            </button>
-            <span className="ml-auto shrink-0 text-xs text-muted-foreground" title={formatFull(activeNote.updatedAt)}>
-              Editado {formatRelative(activeNote.updatedAt)}
-            </span>
-          </>
+          <button
+            type="button"
+            className="min-w-0 truncate rounded-sm px-1 -mx-1 text-sm font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            title={`${nameOf(activeNote)}\nRenomear (F2)`}
+            onClick={() => setDialog({ type: 'rename', noteId: activeNote.id })}
+          >
+            {nameOf(activeNote)}
+          </button>
         ) : (
-          <span className="text-sm text-muted-foreground">Nova anotação</span>
+          <span className="min-w-0 truncate text-sm text-muted-foreground">Nova anotação</span>
         )}
+        {/* Always there, after the title: what is put in it stays on the right, whatever the title does. */}
+        <div ref={setToolbarSlot} className="ml-auto shrink-0" />
       </header>
 
       {activeNote?.conflict && (
@@ -168,7 +167,7 @@ export function NoteEditor() {
       {visual ? (
         // Loaded once and kept in state: the same component on every render.
         // oxlint-disable-next-line react/static-components
-        <VisualEditor {...editorProps} />
+        <VisualEditor {...editorProps} toolbarSlot={toolbarSlot} />
       ) : (
         <SourceEditor {...editorProps} markdown={shown.markdown} autoFocus={!isMobile} loadingVisual={shown.visual || !loaded} />
       )}

@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { EditorViewProps } from '@/components/editor/SourceEditor'
 import { FormatToolbar } from '@/components/editor/FormatToolbar'
 import { LinkDialog } from '@/components/editor/LinkDialog'
@@ -8,8 +9,13 @@ import './visual-editor.css'
 
 const signature = (f: ActiveFormats) => `${[...f.marks].sort()}|${f.heading}|${[...f.block]}|${f.code}`
 
+export interface VisualEditorProps extends EditorViewProps {
+  /** The toolbar is drawn here, in the same bar as the title. */
+  toolbarSlot: HTMLElement | null
+}
+
 /** Visual mode. Loaded on demand (see NoteEditor): whoever uses the traditional mode never downloads it. */
-export default function VisualEditor({ label, placeholder, readOnly, wordWrap, fontSize, onSurface, onBlur }: EditorViewProps) {
+export default function VisualEditor({ label, placeholder, readOnly, wordWrap, fontSize, onSurface, onBlur, toolbarSlot }: VisualEditorProps) {
   const hostRef = useRef<HTMLDivElement>(null)
   const [surface, setSurface] = useState<VisualSurface | null>(null)
   const [formats, setFormats] = useState<ActiveFormats | null>(null)
@@ -49,7 +55,17 @@ export default function VisualEditor({ label, placeholder, readOnly, wordWrap, f
 
   return (
     <>
-      <FormatToolbar view={surface?.view ?? null} formats={formats} disabled={readOnly} onLink={() => surface && setLink(linkTarget(surface.view.state))} />
+      {toolbarSlot &&
+        createPortal(
+          <FormatToolbar
+            view={surface?.view ?? null}
+            formats={formats}
+            disabled={readOnly}
+            bar={toolbarSlot.parentElement}
+            onLink={() => surface && setLink(linkTarget(surface.view.state))}
+          />,
+          toolbarSlot,
+        )}
       <div ref={hostRef} className="visual-editor min-h-0 flex-1 overflow-hidden bg-editor" style={{ fontSize: `${fontSize}px` }} />
       <LinkDialog
         target={link}

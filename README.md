@@ -45,7 +45,7 @@ npm run preview    # http://localhost:4173: testar instalação e modo offline
 
 ### Formatação visual
 
-É o modo padrão. Para ver a sintaxe, escolha **Markdown tradicional** em **Configurações → Editor → Modo de edição** ou desmarque **Exibir → Formatação visual**. Só muda a aparência: o arquivo continua em Markdown.
+É o modo padrão. As ferramentas ficam ao lado do título; quando falta espaço, parte delas vai para o menu **⋯ Mais formatação**. Para ver a sintaxe, escolha **Markdown tradicional** em **Configurações → Editor → Modo de edição** ou desmarque **Exibir → Formatação visual**. Só muda a aparência: o arquivo continua em Markdown.
 
 | Ação | Windows / Linux | macOS |
 |------|-----------------|-------|
