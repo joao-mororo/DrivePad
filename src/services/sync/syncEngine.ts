@@ -41,6 +41,8 @@ interface Deps {
   accounts: AccountsRepository
   /** One sync run at a time across tabs (Web Locks in the app). */
   withLock?: WithLock
+  /** See createAppFolderService. */
+  allowFolderCreation?: boolean
 }
 
 const isNoteFile = (f: DriveFile) => typeof f.appProperties?.[NOTE_ID_KEY] === 'string'
@@ -84,8 +86,8 @@ function messageFor(error: unknown): string {
  * (docs/ARCHITECTURE.md §8 and §10). Independent of the UI: it only talks to the
  * local store and to Drive.
  */
-export function createSyncEngine({ drive, store, accounts, withLock = memoryLock }: Deps) {
-  const folders = createAppFolderService({ drive, accounts, withLock })
+export function createSyncEngine({ drive, store, accounts, withLock = memoryLock, allowFolderCreation = true }: Deps) {
+  const folders = createAppFolderService({ drive, accounts, withLock, allowCreate: allowFolderCreation })
 
   async function run(accountId: string, shouldContinue: () => boolean = () => true): Promise<SyncRunResult> {
     const result: SyncRunResult = {

@@ -4,6 +4,7 @@ import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
+import { NAVIGATE_FALLBACK_DENYLIST } from './src/services/pwa/navigationDenylist.ts'
 
 export default defineConfig({
   plugins: [
@@ -45,8 +46,8 @@ export default defineConfig({
         // (The manifest itself is added by the plugin.)
         globPatterns: ['**/*.{html,js,css,svg,png,ico,woff2}'],
         navigateFallback: '/index.html',
-        // Requests for files (anything with an extension) are never answered with the app shell.
-        navigateFallbackDenylist: [/\/[^/?]+\.[^/]+$/],
+        // Files and /api/ (sign-in start and callback) are never answered with the app shell.
+        navigateFallbackDenylist: NAVIGATE_FALLBACK_DENYLIST,
         cleanupOutdatedCaches: true,
         // A new worker waits until the user accepts the update (prompt mode).
         clientsClaim: false,
@@ -62,6 +63,6 @@ export default defineConfig({
   test: {
     environment: 'node',
     setupFiles: ['./src/test/setup.ts'],
-    include: ['src/**/*.test.{ts,tsx}'],
+    include: ['src/**/*.test.{ts,tsx}', 'server/**/*.test.ts'],
   },
 })

@@ -1,6 +1,6 @@
 import { liveQuery } from 'dexie'
 import { db } from '@/database/db'
-import { accountService, driveClient } from '@/services/google'
+import { accountService, allowFolderCreation, driveClient } from '@/services/google'
 import { accountsRepository } from '@/services/storage/accountsRepository'
 import { originLock } from '@/utils/lock'
 import { createConflictResolver } from './conflictResolution'
@@ -16,6 +16,7 @@ export const syncEngine = createSyncEngine({
   accounts: accountsRepository,
   // One run at a time across every tab of this browser.
   withLock: originLock,
+  allowFolderCreation,
 })
 
 export const conflictResolver = createConflictResolver(db)

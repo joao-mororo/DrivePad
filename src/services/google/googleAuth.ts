@@ -56,6 +56,8 @@ export type RejectionOutcome =
 export interface AuthorizeOptions {
   loginHint?: string
   selectAccount?: boolean
+  /** The account being re-authorized, if any (server sign-in: it does not count against the session limit). */
+  accountId?: string
   /**
    * Checks the new token before it replaces the current one (e.g. that it
    * belongs to the same account). If it rejects, the current token stays in use.
@@ -70,7 +72,24 @@ export interface TokenSession {
   usableUntil: number
 }
 
+/**
+ * What a sign-in strategy can do, so the UI never shows the same button with
+ * different effects (docs/ARCHITECTURE.md §7.2).
+ */
+export interface AuthCapabilities {
+  mode: 'gis' | 'server'
+  /** Renews tokens without the user (server sign-in only). */
+  silentRenewal: boolean
+  /** Can end the session of this device only, leaving the Google authorization in place. */
+  localDisconnect: boolean
+  /** Can remove DrivePad's authorization from the Google account (every device). */
+  globalRevoke: boolean
+}
+
+export const GIS_CAPABILITIES: AuthCapabilities = { mode: 'gis', silentRenewal: false, localDisconnect: false, globalRevoke: true }
+
 export interface GoogleAuth {
+  readonly capabilities: AuthCapabilities
   /**
    * Opens Google's authorization popup. Must be called from a user gesture.
    * A call made while another is still open joins it (no second popup).
@@ -99,6 +118,11 @@ export interface GoogleAuth {
   forget(): void
   /** Forgets the token and revokes the grant at Google. Files in Drive are untouched. */
   signOut(): Promise<void>
+  /**
+   * Gets a new token without the user, before the current one runs out
+   * (only when `capabilities.silentRenewal`). Rejects like getAccessToken.
+   */
+  renewSilently?(): Promise<void>
 }
 
 export interface GoogleAuthOptions {
@@ -210,6 +234,8 @@ export function createGoogleAuth(clientId: string, options: GoogleAuthOptions = 
   }
 
   return {
+    capabilities: GIS_CAPABILITIES,
+
     authorize(request = {}) {
       pending ??= requestToken(request).finally(() => {
         pending = null

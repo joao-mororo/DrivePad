@@ -15,10 +15,11 @@ export async function renewGoogleSession(): Promise<void> {
   }
   // The popup must open within the click: start before anything else.
   const renewal = accountService.renew()
-  toast.loading('Aguardando o Google…', {
+  const server = accountService.capabilities?.mode === 'server'
+  toast.loading(server ? 'Renovando a conexão…' : 'Aguardando o Google…', {
     id: SESSION_TOAST,
     duration: Infinity,
-    description: 'Conclua na janela do Google. Você pode continuar escrevendo.',
+    description: server ? undefined : 'Conclua na janela do Google. Você pode continuar escrevendo.',
     action: undefined,
     cancel: undefined,
   })

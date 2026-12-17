@@ -12,7 +12,7 @@ import {
   SUBFOLDER_MARKER,
 } from '@/services/google/driveClient'
 import { AuthRequiredError, DriveApiError } from '@/services/google/driveErrors'
-import type { AuthorizeOptions } from '@/services/google/googleAuth'
+import { GIS_CAPABILITIES, type AuthorizeOptions } from '@/services/google/googleAuth'
 import type { DriveFile, DriveUser } from '@/types/google'
 import { md5 } from '@/utils/md5'
 
@@ -326,6 +326,7 @@ export class FakeDrive {
 export function fakeAuth(initialUser: DriveUser | null = null) {
   let current: DriveUser | null = initialUser
   const auth = {
+    capabilities: GIS_CAPABILITIES,
     nextUser: null as DriveUser | null,
     cancelNext: null as Error | null,
     authorizeCalls: [] as { loginHint?: string; selectAccount?: boolean }[],

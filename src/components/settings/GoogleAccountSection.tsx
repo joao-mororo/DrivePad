@@ -6,10 +6,12 @@ import { renewGoogleSession } from '@/features/authentication/renewSession'
 import { useGoogleAccount, useSessionPhase } from '@/features/authentication/useGoogleAccount'
 import { useSyncScheduler } from '@/features/sync/useSync'
 import { useOnlineStatus } from '@/hooks/useOnlineStatus'
+import { serverAuthUnavailable } from '@/services/google'
 import { syncScheduler } from '@/services/sync'
 import { formatRelative } from '@/utils/date'
 import type { ActionResult } from '@/services/google/accountService'
 import type { DriveAccount } from '@/types/google'
+import { BrowserSessions, ServerDisconnectButtons } from './ServerSessionControls'
 
 function AccountLine({ account }: { account: DriveAccount }) {
   return (
@@ -47,6 +49,16 @@ export function GoogleAccountSection() {
   }
 
   const working = busy || state.status === 'connecting' || state.status === 'preparing-folder'
+  const server = actions.capabilities?.mode === 'server'
+  // GIS: unchanged ("Desconectar" also revokes). Server sign-in: the two explicit actions.
+  const disconnectButtons = (variant: 'outline' | 'ghost') =>
+    server ? (
+      <ServerDisconnectButtons disabled={working} online={online} run={run} />
+    ) : (
+      <Button size="sm" variant={variant} disabled={working} onClick={() => void run(actions.disconnect)}>
+        Desconectar
+      </Button>
+    )
 
   return (
     <section className="grid gap-2" aria-labelledby="settings-google">
@@ -80,15 +92,13 @@ export function GoogleAccountSection() {
         <>
           <div className="flex items-center justify-between gap-4">
             <AccountLine account={state.account} />
-            <div className="flex shrink-0 gap-1.5">
+            <div className={server ? 'flex shrink flex-wrap justify-end gap-1.5' : 'flex shrink-0 gap-1.5'}>
               {expiring && (
                 <Button size="sm" disabled={working || !online} onClick={() => void run(renewGoogleSession)}>
                   Renovar
                 </Button>
               )}
-              <Button size="sm" variant="outline" disabled={working} onClick={() => void run(actions.disconnect)}>
-                Desconectar
-              </Button>
+              {disconnectButtons('outline')}
             </div>
           </div>
           <a
@@ -118,13 +128,11 @@ export function GoogleAccountSection() {
       {state.status === 'needs-auth' && (
         <div className="flex items-center justify-between gap-4">
           <AccountLine account={state.account} />
-          <div className="flex shrink-0 gap-1.5">
+          <div className={server ? 'flex shrink flex-wrap justify-end gap-1.5' : 'flex shrink-0 gap-1.5'}>
             <Button size="sm" disabled={working || !online} onClick={() => void run(renewGoogleSession)}>
               Reautorizar
             </Button>
-            <Button size="sm" variant="ghost" disabled={working} onClick={() => void run(actions.disconnect)}>
-              Desconectar
-            </Button>
+            {disconnectButtons('ghost')}
           </div>
         </div>
       )}
@@ -133,21 +141,34 @@ export function GoogleAccountSection() {
         <>
           <div className="flex items-center justify-between gap-4">
             <AccountLine account={state.account} />
-            <div className="flex shrink-0 gap-1.5">
+            <div className={server ? 'flex shrink flex-wrap justify-end gap-1.5' : 'flex shrink-0 gap-1.5'}>
               {state.retryable && (
                 <Button size="sm" disabled={working || !online} onClick={() => void run(actions.retry)}>
                   Tentar novamente
                 </Button>
               )}
-              <Button size="sm" variant="ghost" disabled={working} onClick={() => void run(actions.disconnect)}>
-                Desconectar
-              </Button>
+              {disconnectButtons('ghost')}
             </div>
           </div>
           <p role="alert" className="text-xs text-destructive">
             {state.message}
           </p>
         </>
+      )}
+
+      {server && state.status !== 'unconfigured' && (
+        <>
+          <p className="text-xs text-muted-foreground">
+            Renovação automática: a conexão é renovada em segundo plano, sem abrir janelas do Google.
+          </p>
+          <BrowserSessions online={online} revision={state.status} />
+        </>
+      )}
+
+      {serverAuthUnavailable === 'no-web-locks' && (
+        <p className="text-xs text-muted-foreground">
+          Este navegador não oferece o recurso necessário para a renovação automática; a conexão usa o modo anterior, com janela do Google.
+        </p>
       )}
 
       {!online && state.status !== 'unconfigured' && state.status !== 'connected' && (

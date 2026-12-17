@@ -74,13 +74,19 @@ interface Deps {
   accounts: AccountsRepository
   /** Serializes ensure() per account across tabs (defaults to the Web Locks API). */
   withLock?: WithLock
+  /**
+   * False: never create a DrivePad folder; finding none is an error (`not-found`).
+   * Used while the server sign-in is being validated, so that a token that
+   * cannot see the existing folder never leads to a second one.
+   */
+  allowCreate?: boolean
 }
 
 /**
  * Guarantees that the connected account has exactly one DrivePad folder and
  * that its ID is stored locally, associated with that account.
  */
-export function createAppFolderService({ drive, accounts, withLock = originLock }: Deps) {
+export function createAppFolderService({ drive, accounts, withLock = originLock, allowCreate = true }: Deps) {
   /** Nothing of the app in it. There may be files of other programs, which the app cannot see. */
   const isEmpty = async (folderId: string) => (await drive.listChildren(folderId)).every(isReleased)
 
@@ -125,6 +131,8 @@ export function createAppFolderService({ drive, accounts, withLock = originLock 
         duplicateFolderIds: existing.filter((f) => f.id !== canonical.id).map((f) => f.id),
       }
     }
+
+    if (!allowCreate) throw new AppFolderError('not-found')
 
     // 3. Create it, then re-check: another device may have created one at the same moment.
     const created = await drive.createAppFolder()

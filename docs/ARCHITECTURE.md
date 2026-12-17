@@ -149,6 +149,62 @@ Configurações ─► accountService.connect()            (gesto do usuário)
   - Desconectar durante uma autorização vence: o token que chegar depois é descartado.
 - **Diagnóstico temporário** (`services/google/authDiagnostics.ts`): cada passagem para `needs-auth` gera um registro com causa, origem (`startup`, `sync`, `folder-setup`, `expiry-check`), idade e validade do token, status/razão HTTP do Google, visibilidade, tipo de navegação, `document.wasDiscarded`, tempo de vida da página e um resumo da página anterior da aba (se terminou com `pagehide`, se ainda tinha token válido). O registro sai no console e fica em `sessionStorage` (últimos 30, sobrevive a recarga e descarte). Basta rodar `drivepadAuthDiagnostics()` no console. O campo `verdict` resume o caso: `page-reload`, `tab-discarded`, `page-killed`, `new-session`, `token-expired`, `token-rejected-by-google`, `scope-insufficient` ou `no-token-in-page`. Não grava token, e-mail, ID de conta nem conteúdo.
 
+### 7.2 Login pelo servidor (fase 0, experimental)
+
+Ativado só com `VITE_DRIVEPAD_AUTH_MODE=server` **no build**. Sem a variável, o fluxo GIS da seção 7.1 é o único e o código do modo servidor nem entra no bundle. Com a variável, mas sem Web Locks no navegador, o app também usa o GIS (`serverAuthUnavailable === 'no-web-locks'`) e avisa em Configurações.
+
+**Peças.** `api/auth/{start,callback,token,logout,revoke,sessions}.ts` (Vercel Functions, Node) só chamam `server/auth/handlers.ts`. No navegador, `services/google/serverAuth.ts` implementa a mesma interface `GoogleAuth` do GIS; o resto do app (driveClient, sincronização, monitor) não sabe qual está em uso. Não há banco de dados: o estado de cada sessão fica num cookie criptografado.
+
+**Fluxo de autorização.** Authorization Code + PKCE S256, `state` e `nonce` aleatórios num cookie temporário `__Host-dp_oauth` (10 min, uso único, comparação em tempo constante). Escopos pedidos: `openid` e `drive.file`, com `access_type=offline` e `include_granted_scopes=true`. Primeira rodada sem `prompt` (ou `select_account`); se o Google não devolver refresh token, uma segunda rodada com `prompt=consent` para a mesma conta. Tokens da primeira rodada são descartados, nunca revogados. No callback, o ID token é validado com `jose` (assinatura pela JWKS do Google, `iss`, `aud`, `azp`, `exp`, `iat`, `nonce`) e o `about.get` precisa responder com a conta. O `sid` só é decidido aí: HMAC(`DRIVEPAD_SID_KEY`, `sub`), nunca um identificador enviado pelo navegador.
+
+**Cookies.** Dois tipos, com prefixos diferentes de propósito:
+
+| Cookie | Prefixo exige | Atributos | Por quê |
+|---|---|---|---|
+| `__Host-dp_oauth` (tentativa de login: `state`, `nonce`, verificador PKCE) | `Secure`, `Path=/`, sem `Domain` | `Path=/`, sem `Domain`, `HttpOnly; Secure; SameSite=Lax`, 10 min, uso único | `__Host-` impede que um subdomínio injete ou sobrescreva o cookie que protege o `state`. O custo é ir em toda requisição ao site por até 10 min (cifrado, `HttpOnly`). |
+| `__Secure-dp_s_<sid>` (sessão, um por conta) | só `Secure` | `Path=/api/auth`, sem `Domain`, `HttpOnly; Secure; SameSite=Lax`, 180 dias | `Path=/api/auth` faz as até 5 sessões só irem às funções de login. `__Host-` exigiria `Path=/` (todas as requisições, inclusive arquivos estáticos), por isso não é usado aqui. |
+
+Nenhum cookie leva `Domain` (`server/auth/http.ts` nunca escreve esse atributo) e as exclusões usam o mesmo `Path` da criação. Limite conhecido: com `__Secure-`, um subdomínio do mesmo domínio poderia colocar no navegador um cookie de sessão **dele próprio** com o mesmo nome. Um valor forjado não abre (o nome entra na autenticação da cifra), e a retomada só aceita o `permissionId` da conta lembrada, mas essa sessão estranha apareceria em "Sessões neste navegador". Em `*.vercel.app` isso não se aplica (Public Suffix List); num domínio próprio, ele não deve ter subdomínios controlados por terceiros. Em `http://localhost` o Chromium aceita cookies `Secure`; outros navegadores podem recusar (só afeta desenvolvimento local).
+
+Sessão: 180 dias. Conteúdo AES-256-GCM (`v1.<kid>.<iv>.<dados>`, AAD = nome do cookie + versão) com refresh token, `sub`, `permissionId`, e-mail e escopos. Até 5 contas por navegador; a sexta é recusada (`session_limit`), nada é removido em silêncio. Chaves em `DRIVEPAD_SESSION_KEYS` (a primeira cifra, todas decifram; o cookie é recifrado na próxima renovação); `DRIVEPAD_RETIRED_KEY_IDS` invalida cookies de chaves retiradas. Cookie de chave desconhecida, formato mais novo ou configuração quebrada é tratado como **indisponível**: 503, nunca apagado.
+
+**Proteção dos POST** (`server/auth/guard.ts`): `Origin` na lista `DRIVEPAD_ALLOWED_ORIGINS`, `Sec-Fetch-Site: same-origin` quando presente, cabeçalho `X-DrivePad: 1`, JSON, corpo ≤ 1 KB. O refresh token nunca sai do servidor: as respostas trazem só access token, validade, `permissionId`, e-mail e `sid`. Toda resposta tem `Cache-Control: no-store`.
+
+**Escopos.** `scope` ausente na resposta do Google significa "o pedido" no login e "o já concedido" na renovação (RFC 6749 §5.1 e §6). `scope` presente sem `drive.file` → 401 `scope`. `about.get` com 403 de escopo também → `scope`. Um `about.get` bem-sucedido confirma acesso ao Drive, **não** que o token tem `drive.file`.
+
+**Renovação (`/api/auth/token`).** Troca o refresh token, confere a identidade (`about.get` com o mesmo `permissionId`; se vier `id_token`, o mesmo `sub`) e só regrava o cookie se o Google rotacionou o refresh token, se a chave não é a primária ou se o cookie tem mais de 150 dias. Nunca apaga cookie. `invalid_grant` → 401 `reauth`.
+
+**Concorrência e tempos.** O Web Lock `drivepad:server-auth` serializa as chamadas **deste navegador** (todas as abas). Não é lock distribuído: dois aparelhos podem renovar ao mesmo tempo, o que o Google aceita para o mesmo refresh token. Tempos, amarrados por `server/auth/contract.test.ts`:
+
+| Valor | Onde | Por quê |
+|---|---|---|
+| 4 s | cada chamada ao Google | no máximo 3 em sequência numa função |
+| 15 s | `maxDuration` em `vercel.json` | a função certamente terminou depois disso |
+| 20 s | espera da resposta no navegador | — |
+| 25 s após o envio | lock retido quando não houve resposta | abortar o `fetch` não para a função; a próxima renovação só sai quando a anterior com certeza acabou (15 s + 10 s de folga) |
+| 35 s | espera máxima pelo lock | depois disso, erro temporário; **nunca renova sem o lock** |
+
+Sem Web Locks, nada é enviado: erro temporário, sessão preservada. Erros temporários (rede, 5xx, resposta inesperada) viram `DriveApiError` `server`/`network`: a sincronização tenta de novo e a conta não vai para `needs-auth`. Só `reauth` duas vezes seguidas, `scope` ou sessão ilegível levam a `needs-auth`; nos casos de sessão morta o navegador chama `/logout` ainda segurando o lock.
+
+**Reconexão automática** (`services/google/resumeScheduler.ts`). Todas as tentativas sem janela passam por ele: a retomada no início, a renovação antes de o token vencer (o `sessionMonitor` só avisa que está na hora, `onRenewalDue`) e as novas tentativas depois de uma falha temporária. Não há intervalo fixo.
+- **Backoff:** 30 s, 1, 2, 4, 8 e 15 min (teto), com ±20 % de variação aleatória. Depois de 8 falhas seguidas (≈ 45 min) as tentativas automáticas param: só a volta da rede (`online`, uma tentativa), um clique em Reautorizar/Renovar (que tenta sem janela antes de abrir o Google) ou uma recuperação em outra aba recomeçam.
+- **`Retry-After`:** os 503 de `/api/auth/token` trazem 30 s (Google lento ou fora) ou 300 s (configuração do deploy); a próxima tentativa nunca é antes disso (teto de 1 h).
+- **Não contam como falha:** `auth_busy` (outra aba segurava a trava de login) e uma autorização perdida (esta encerra o agendamento: precisa do usuário).
+- **Quando não tenta:** offline (`navigator.onLine === false`) ou com a aba oculta; espera o evento `online` ou a aba ficar visível. Foco, visibilidade e mudanças de estado nunca encurtam a espera; `online` e um clique pulam a espera, mas respeitam 10 s entre tentativas.
+- **Entre abas:** só uma aba sonda por vez (Web Lock `drivepad:resume-probe`, `ifAvailable`; as outras desistem dessa vez). O agendamento é compartilhado em `localStorage` (`drivepad:auth-backoff`), lido e escrito sob o Web Lock `drivepad:resume-state`. O registro tem versão, hash SHA-256 do ID da conta (nunca o ID, e-mail ou token), número de falhas, horários e validade de 2 h; registro de outra conta, de outra versão, vencido ou malformado é ignorado. É removido no sucesso, no logout, na revogação e na troca de conta. **Não é fonte de verdade da autenticação:** só adia tentativas automáticas. Sem `localStorage`, as mesmas regras valem dentro da aba.
+- **Depois de uma recuperação:** a aba que conseguiu avisa as outras (`BroadcastChannel` `drivepad:auth-resume`, mensagem `session-available` com o hash da conta). A mensagem não faz nenhuma aba buscar token: cada uma só tenta quando ela mesma precisa (visível e em `needs-auth`, ou com o próprio token perto de vencer), e sempre pela trava de login. Uma aba oculta espera ficar visível; uma aba conectada não faz nada. Os cookies são do navegador (compartilhados entre abas), os access tokens continuam separados por aba.
+
+**Desconectar × revogar** (Opção A, só neste modo):
+- *Desconectar este dispositivo* (`/logout`): apaga o cookie deste navegador. **Não chama o Google.** Outras abas são avisadas com `scope: 'device'`.
+- *Revogar acesso em todos os dispositivos* (`/revoke`, com confirmação): revoga o refresh token no Google. Resultados: `revoked` (cookie apagado, conta desconectada, abas avisadas com `scope: 'global'`); `pending` (Google indisponível — nada muda, pode repetir); `unconfirmed` (o Google não reconhece mais a concessão — nada muda localmente, o usuário confere em myaccount.google.com/connections); `failed` (recusado — nada muda). O botão "Desconectar" antigo, neste modo, equivale a desconectar este dispositivo.
+- *Sessões neste navegador*: lista as contas com cookie (sem tokens) e permite encerrar uma, para liberar vaga.
+
+**Início e retorno.** Ao abrir, a conta lembrada é retomada sem janela (`resumeSilently`), pelo agendador abaixo, só depois de concluído o início do app e o eventual retorno do Google (`startSessionMonitor({ after })`), para as duas coisas nunca disputarem a conexão. Ao sair para o Google, o app primeiro grava o que está sendo digitado (`setBeforeAuthNavigation`, o mesmo preparo de uma atualização). O callback volta para `/?drivepad_auth=…`; `features/authentication/authRedirect.ts` lê e apaga esses parâmetros com `history.replaceState` e conclui a conexão (`completeServerSignIn`).
+
+**Pasta.** Neste modo o app **não cria** a pasta DrivePad (`allowCreate: false`), a menos que `VITE_DRIVEPAD_ALLOW_FOLDER_CREATE=true`. Motivo: com outro client OAuth, a pasta criada pelo GIS pode ficar invisível para `drive.file`, e criar outra duplicaria. `drivepadFolderProbe()` no console verifica (só leitura) se a pasta salva é visível.
+
+**Variáveis do servidor** (nomes; valores nunca no repositório): `GOOGLE_CLIENT_ID` (ou `VITE_GOOGLE_CLIENT_ID`), `GOOGLE_CLIENT_SECRET`, `DRIVEPAD_REDIRECT_URI`, `DRIVEPAD_ALLOWED_ORIGINS`, `DRIVEPAD_SESSION_KEYS`, `DRIVEPAD_SID_KEY`, `DRIVEPAD_RETIRED_KEY_IDS`. Sem nenhuma delas, os endpoints respondem 404; com configuração incompleta, 503 com os nomes do que falta.
+
 ### Identificação da pasta
 
 - **Pelo ID**, nunca pelo nome: renomear ou mover a pasta no Drive não afeta o app.

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import { toast } from 'sonner'
 import { useWorkspace } from '@/app/providers/WorkspaceProvider'
+import { setBeforeAuthNavigation } from '@/services/google/navigationGuard'
 import { appUpdate } from '@/services/pwa/serviceWorker'
 import { prepareForReload } from '@/services/pwa/updateGuard'
 import { syncScheduler } from '@/services/sync'
@@ -34,6 +35,12 @@ export function AppUpdatePrompt() {
       }),
     [editorRef],
   )
+
+  // The server sign-in leaves the page for Google: same preparation as an update.
+  useEffect(() => {
+    setBeforeAuthNavigation(async () => (await prepare()).ok)
+    return () => setBeforeAuthNavigation(null)
+  }, [prepare])
 
   const apply = useCallback(async () => {
     toast.loading('Salvando e atualizando…', { id: UPDATE_TOAST, duration: Infinity })
