@@ -268,3 +268,65 @@ describe('replacing a token that still works', () => {
     expect(auth.hasValidToken()).toBe(false)
   })
 })
+
+describe('preloading the sign-in script', () => {
+  function counted(failures = 0) {
+    const load = vi.fn(async () => {
+      if (failures-- > 0) throw new Error('script blocked')
+      return gis.oauth2
+    })
+    const init = vi.spyOn(gis.oauth2, 'initTokenClient')
+    const auth = createGoogleAuth('client-id', { now: () => clock, loadGis: load, diagnostics, timeoutMs: 1000 })
+    return { auth, load, init }
+  }
+
+  it('only loads the script: no window, no token, nothing notified', async () => {
+    const { auth, load, init } = counted()
+    const notified = vi.fn()
+    auth.subscribe(notified)
+    expect(await auth.preload()).toBe(true)
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(init).not.toHaveBeenCalled()
+    expect(gis.popups).toHaveLength(0)
+    expect(notified).not.toHaveBeenCalled()
+    expect(await lossReason(auth)).toBe('no-token')
+  })
+
+  it('once loaded, the click opens the window at once, within the click itself', async () => {
+    const { auth, load } = counted()
+    await auth.preload()
+    const done = auth.authorize({ loginHint: 'alice@example.com' })
+    // Synchronously: nothing is awaited between the click and the window.
+    expect(gis.popups).toHaveLength(1)
+    expect(gis.popups[0].overrides).toEqual({ prompt: '', login_hint: 'alice@example.com' })
+    gis.grant('tok-1')
+    await done
+    expect(await auth.getAccessToken()).toBe('tok-1')
+    expect(await auth.preload()).toBe(true)
+    expect(load).toHaveBeenCalledTimes(1) // never downloaded twice
+  })
+
+  it('without preloading, the click still loads it and works as before', async () => {
+    const { auth, load } = counted()
+    const done = auth.authorize()
+    expect(gis.popups).toHaveLength(0) // waits for the script first
+    await vi.waitFor(() => expect(gis.popups).toHaveLength(1))
+    gis.grant('tok-1')
+    await done
+    expect(load).toHaveBeenCalledTimes(1)
+  })
+
+  it('a failure changes nothing and can be retried, by preloading again or by the click', async () => {
+    const { auth, load } = counted(2)
+    expect(await auth.preload()).toBe(false)
+    expect(gis.popups).toHaveLength(0)
+    expect(await lossReason(auth)).toBe('no-token')
+    expect(await auth.preload()).toBe(false)
+    const done = auth.authorize()
+    await vi.waitFor(() => expect(gis.popups).toHaveLength(1))
+    gis.grant('tok-1')
+    await done
+    expect(load).toHaveBeenCalledTimes(3)
+    expect(await auth.getAccessToken()).toBe('tok-1')
+  })
+})

@@ -329,6 +329,7 @@ export function fakeAuth(initialUser: DriveUser | null = null) {
     nextUser: null as DriveUser | null,
     cancelNext: null as Error | null,
     authorizeCalls: [] as { loginHint?: string; selectAccount?: boolean }[],
+    preload: async () => true,
     async authorize({ verify, ...options }: AuthorizeOptions = {}) {
       auth.authorizeCalls.push(options)
       if (auth.cancelNext) {

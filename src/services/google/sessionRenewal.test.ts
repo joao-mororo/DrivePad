@@ -11,6 +11,7 @@ import { fakeGis } from '@/test/fakeGis'
 import type { DriveUser } from '@/types/google'
 import { createMemoryLock } from '@/utils/lock'
 import { createAccountService } from './accountService'
+import { createGisPreloader } from './gisPreload'
 import { createGoogleAuth, EXPIRY_MARGIN_MS } from './googleAuth'
 import { createSessionMonitor, RENEWAL_LEAD_MS } from './sessionMonitor'
 
@@ -269,5 +270,33 @@ describe('the warning is ignored and the token expires', () => {
   it('opening the app without a token is not announced as a pause', () => {
     const account = { status: 'needs-auth' as const, account: {} as never, reason: 'no-token' as const }
     expect(sessionNoticeFor(account, 'none')).toBeNull()
+  })
+})
+
+describe('opening the app again', () => {
+  it('the script is ready before the click: "Renovar" opens the window at once, and sync resumes', async () => {
+    const first = await connectedApp()
+    // A new page: the account is remembered, the token is not.
+    const gis = fakeGis()
+    const loadGis = vi.fn(async () => gis.oauth2)
+    const auth = createGoogleAuth('client-id', { loadGis })
+    const account = createAccountService({ auth, drive: drive.client(() => auth.getAccessToken()), identify: drive.identify, accounts, withLock: createMemoryLock() })
+    const preloader = createGisPreloader({ auth, account, isOnline: () => true })
+    preloader.start()
+    stop.push(preloader.stop)
+    expect(loadGis).not.toHaveBeenCalled() // the account is not known yet
+    await account.init()
+    expect(account.getState()).toMatchObject({ status: 'needs-auth', reason: 'no-token' })
+    await vi.waitFor(() => expect(loadGis).toHaveBeenCalledTimes(1))
+    expect(gis.popups).toHaveLength(0) // loaded, never opened
+
+    const renewal = account.renew() // the click
+    expect(gis.popups).toHaveLength(1)
+    expect(gis.popups[0].overrides).toEqual({ prompt: '', login_hint: alice.emailAddress })
+    gis.grant(`${tokenFor(alice)}#new`, LIFETIME_S)
+    expect(await renewal).toEqual({ ok: true })
+    expect(account.getState().status).toBe('connected')
+    expect(loadGis).toHaveBeenCalledTimes(1)
+    void first
   })
 })

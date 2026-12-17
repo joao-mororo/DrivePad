@@ -1,6 +1,7 @@
 import { accountsRepository } from '@/services/storage/accountsRepository'
 import { createAccountService, createBroadcastAccountChannel } from './accountService'
 import { createBrowserAuthDiagnostics } from './authDiagnostics'
+import { createGisPreloader } from './gisPreload'
 import { AuthRequiredError } from './driveErrors'
 import { createDriveClient } from './driveClient'
 import { createGoogleAuth, getGoogleClientId } from './googleAuth'
@@ -35,9 +36,17 @@ export const accountService = createAccountService({
 
 export const sessionMonitor = createSessionMonitor({ auth: googleAuth, account: accountService })
 
-/** Starts watching the token's lifetime. Returns a function that stops it. */
+const gisPreloader = createGisPreloader({ auth: googleAuth, account: accountService })
+
+/**
+ * Starts watching the token's lifetime, and has Google's sign-in script ready
+ * for the next click. Returns a function that stops both.
+ */
 export function startSessionMonitor(): () => void {
   sessionMonitor.start()
+  gisPreloader.start()
+  const retryPreload = () => gisPreloader.attempt()
+  window.addEventListener('online', retryPreload)
   // Timers are throttled in background tabs and stop while the computer sleeps.
   const check = () => sessionMonitor.check()
   document.addEventListener('visibilitychange', check)
@@ -45,6 +54,8 @@ export function startSessionMonitor(): () => void {
   return () => {
     document.removeEventListener('visibilitychange', check)
     window.removeEventListener('focus', check)
+    window.removeEventListener('online', retryPreload)
+    gisPreloader.stop()
     sessionMonitor.stop()
   }
 }

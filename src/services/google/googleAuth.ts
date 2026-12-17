@@ -76,6 +76,13 @@ export interface GoogleAuth {
    * A call made while another is still open joins it (no second popup).
    */
   authorize(options?: AuthorizeOptions): Promise<void>
+  /**
+   * Downloads Google's sign-in script ahead of a click, so that the click opens
+   * the window right away (a window opened after waiting for a download may be
+   * blocked by the browser). Never opens a window nor asks for a token.
+   * Resolves to false if the script could not be loaded; it can be called again.
+   */
+  preload(): Promise<boolean>
   /** A valid access token, or AuthRequiredError (with the reason): tokens are never renewed without the user. */
   getAccessToken(): Promise<string>
   hasValidToken(): boolean
@@ -123,6 +130,9 @@ export function createGoogleAuth(clientId: string, options: GoogleAuthOptions = 
   /** Why the last token was lost: reported by getAccessToken until a new one is obtained. */
   let lostReason: AuthLossReason = 'no-token'
   let pending: Promise<void> | null = null
+  /** The sign-in library, once loaded: from then on a click opens the window without any wait. */
+  let gis: GisOAuth2 | null = null
+  const load = () => loadGis().then((loaded) => (gis = loaded))
   /** Bumped by sign-out: an authorization started before it must not bring a token back. */
   let generation = 0
   const listeners = new Set<() => void>()
@@ -139,7 +149,8 @@ export function createGoogleAuth(clientId: string, options: GoogleAuthOptions = 
 
   async function requestToken({ loginHint, selectAccount, verify }: AuthorizeOptions) {
     const startedIn = generation
-    const oauth2 = await loadGis()
+    // Already loaded (preload): no await, so the window opens within the user's click.
+    const oauth2 = gis ?? (await load())
     const issued = await new Promise<NonNullable<typeof token>>((resolve, reject) => {
       let settled = false
       const finish = (fn: () => void) => {
@@ -204,6 +215,14 @@ export function createGoogleAuth(clientId: string, options: GoogleAuthOptions = 
         pending = null
       })
       return pending
+    },
+
+    preload() {
+      if (gis) return Promise.resolve(true)
+      return load().then(
+        () => true,
+        () => false,
+      )
     },
 
     async getAccessToken() {

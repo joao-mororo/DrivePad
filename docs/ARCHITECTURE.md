@@ -126,6 +126,7 @@ Configurações ─► accountService.connect()            (gesto do usuário)
 ### 7.1 Ciclo de vida do token (`services/google/googleAuth.ts`)
 
 - **Obtenção:** `initTokenClient` + `requestAccessToken`, sempre a partir de um clique. A validade vem de `expires_in` (3600 s se ausente ou inválido). O token é entregue até 60 s antes de vencer.
+- **Script pré-carregado:** com uma conta lembrada e internet, o script do Google é baixado logo ao abrir o app (`gisPreload.ts`), sem abrir janela nem pedir token. Assim o clique em Renovar abre a janela na hora: uma janela aberta depois de esperar um download pode ser bloqueada pelo navegador. Sem conta ou offline, nada é baixado. Se falhar, nada muda na conta; tenta de novo quando a conta muda ou a rede volta, e o clique ainda carrega o script como antes.
 - **Sem pedidos duplicados:** um segundo `authorize()` com o popup aberto reutiliza o pedido em andamento, e o mesmo vale para `connect`/`reauthorize` no `accountService`.
 - **Timeout:** se o Google não responder em 3 min (o GIS pode não chamar o callback quando o popup é fechado), o pedido é abandonado e pode ser repetido. Uma resposta tardia é ignorada.
 - **Motivo da perda** (`AuthLossReason`), que acompanha `AuthRequiredError`, `DriveApiError.authCause` e o estado `needs-auth`:
