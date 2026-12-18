@@ -1,5 +1,5 @@
 import { memo, useState } from 'react'
-import { CloudUpload, Copy, FileText, FolderInput, HardDrive, Home, MoreHorizontal, Pencil, Trash2, TriangleAlert, UserRound } from 'lucide-react'
+import { CloudUpload, Copy, FileText, FolderInput, HardDrive, Home, MoreHorizontal, Pencil, SquareArrowOutUpRight, Trash2, TriangleAlert, UserRound } from 'lucide-react'
 import { ACTIONS_CLASS, indent, LINE_CLASS, NOTE_BASE_WITH_ARROWS, onRowKeyDown, ROW_BASE, ROW_CLASS } from '@/components/folders/rowStyles'
 import { Button } from '@/components/ui/button'
 import {
@@ -23,6 +23,7 @@ const BADGES = {
 /** Receive the note's ID, so that the same functions serve every row. */
 export interface NoteRowActions {
   open(id: string): void
+  openInNewTab(id: string): void
   rename(id: string): void
   move(id: string): void
   moveToRoot(id: string): void
@@ -113,6 +114,9 @@ export const NoteListItem = memo(function NoteListItem({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-40 max-w-72">
+          <DropdownMenuItem onSelect={() => actions.openInNewTab(id)}>
+            <SquareArrowOutUpRight /> Abrir em nova aba
+          </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => actions.rename(id)}>
             <Pencil /> Renomear <DropdownMenuShortcut>F2</DropdownMenuShortcut>
           </DropdownMenuItem>

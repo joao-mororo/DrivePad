@@ -1,3 +1,4 @@
+import { CommandPalette } from '@/components/command-palette/CommandPalette'
 import { NoteEditor } from '@/components/editor/NoteEditor'
 import { FolderDialogs } from '@/components/folders/FolderDialogs'
 import { MoveDialog } from '@/components/folders/MoveDialog'
@@ -26,6 +27,7 @@ export function AppLayout() {
           <NoteEditor />
         </main>
       </div>
+      <CommandPalette />
       <QuickOpenDialog />
       <RenameNoteDialog />
       <FolderDialogs />

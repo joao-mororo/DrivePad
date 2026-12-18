@@ -1,5 +1,5 @@
 import { db as defaultDb, type DrivePadDatabase } from '@/database/db'
-import { DEFAULT_SETTINGS, type Preferences, type Settings, type ThemePreference, type TreeIndicator } from '@/types/settings'
+import { DEFAULT_SETTINGS, RECENT_COMMANDS_MAX, RECENT_NOTES_MAX, type Preferences, type Settings, type ThemePreference, type TreeIndicator } from '@/types/settings'
 
 /** Merges stored settings over defaults so new preferences get sane values. */
 export function withDefaults(stored: Settings | undefined): Settings {
@@ -10,6 +10,9 @@ export function withDefaults(stored: Settings | undefined): Settings {
     preferences: { ...DEFAULT_SETTINGS.preferences, ...stored?.preferences },
   }
 }
+
+/** The same object if it is already the first one. */
+const withFirst = (ids: string[], id: string, max: number) => (ids[0] === id ? ids : [id, ...ids.filter((other) => other !== id)].slice(0, max))
 
 export function createSettingsRepository(database: DrivePadDatabase) {
   async function load(): Promise<Settings> {
@@ -44,6 +47,26 @@ export function createSettingsRepository(database: DrivePadDatabase) {
         if (!preferences.showTreeIcons && !preferences.showTreeArrows) return false
         await database.settings.put({ ...current, preferences })
         return true
+      })
+    },
+    /** The note to start with next time, and the first of the recent ones. Local to this device. Writes nothing if it already is. */
+    async recordOpenedNote(id: string): Promise<void> {
+      await database.transaction('rw', database.settings, async () => {
+        const current = await load()
+        const { lastOpenedNoteId, recentNoteIds: before } = current.preferences
+        const recentNoteIds = withFirst(before, id, RECENT_NOTES_MAX)
+        if (lastOpenedNoteId === id && recentNoteIds === before) return
+        await database.settings.put({ ...current, preferences: { ...current.preferences, lastOpenedNoteId: id, recentNoteIds } })
+      })
+    },
+    /** A command of the palette that was carried out. Local to this device. */
+    async recordRecentCommand(id: string): Promise<void> {
+      await database.transaction('rw', database.settings, async () => {
+        const current = await load()
+        const before = current.preferences.recentCommandIds
+        const recentCommandIds = withFirst(before, id, RECENT_COMMANDS_MAX)
+        if (recentCommandIds === before) return
+        await database.settings.put({ ...current, preferences: { ...current.preferences, recentCommandIds } })
       })
     },
     /** Reads and writes in one transaction: quick clicks on several folders do not undo each other. */

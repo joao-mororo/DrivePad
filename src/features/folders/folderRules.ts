@@ -90,6 +90,15 @@ export function folderPath(folders: ReadonlyMap<string, Named>, id: string | nul
   return ancestryOf(folders, id).map((f) => f.name).join(' / ') || ROOT_LABEL
 }
 
+/**
+ * Where a note is, as the sidebar shows it: in the root when its folder cannot be reached (a folder
+ * on the way is gone or has not arrived yet, or they form a cycle), never part of a path as if it were all.
+ */
+export function notePath(folders: ReadonlyMap<string, Named>, note: Pick<Note, 'folderId'>): string {
+  const id = folderIdOf(note)
+  return folderPath(folders, ancestryOf(folders, id)[0]?.parentId === null ? id : null)
+}
+
 export const byId = <T extends { id: string }>(items: readonly T[]): Map<string, T> => new Map(items.map((i) => [i.id, i]))
 
 /** Every folder with its depth (0 = directly in the root), parents always before children. Folders in a cycle are left out. */

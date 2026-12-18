@@ -72,6 +72,7 @@ export function NoteTree() {
       rename: (id) => latest.current.ws.setDialog({ type: 'rename', noteId: id }),
       move: (id) => latest.current.ws.setDialog({ type: 'move', item: { type: 'note', id } }),
       moveToRoot: (id) => void latest.current.ws.folders.move({ type: 'note', id }, null),
+      openInNewTab: (id) => latest.current.ws.openNoteInNewTab(id),
       duplicate: (id) => void latest.current.ws.duplicateNote(id),
       remove: (id) => void latest.current.ws.deleteNote(id),
       link: (id) => latest.current.account && void linkNote(id, latest.current.account),

@@ -37,7 +37,8 @@ export function RenameNoteDialog() {
   )
 }
 
-function RenameForm({
+/** Also used by the command palette. */
+export function RenameForm({
   noteId,
   name,
   onDone,
@@ -46,7 +47,8 @@ function RenameForm({
   noteId: string
   /** As shown: the stored title may have more. */
   name: string
-  onDone(): void
+  /** `title`: the new name; null if nothing was changed (or the user gave up). */
+  onDone(title: string | null): void
   rename: (id: string, title: string) => Promise<{ ok: true; title: string } | { ok: false; error: string }>
 }) {
   const [value, setValue] = useState(name)
@@ -56,11 +58,11 @@ function RenameForm({
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     // Nothing typed: the stored title must not change just because less of it is shown.
-    if (value === name) return onDone()
+    if (value === name) return onDone(null)
     setBusy(true)
     const result = await rename(noteId, value)
     setBusy(false)
-    if (result.ok) onDone()
+    if (result.ok) onDone(result.title)
     else setError(result.error)
   }
 
@@ -91,7 +93,7 @@ function RenameForm({
         )}
       </div>
       <DialogFooter>
-        <Button type="button" variant="outline" onClick={onDone}>
+        <Button type="button" variant="outline" onClick={() => onDone(null)}>
           Cancelar
         </Button>
         <Button type="submit" disabled={busy}>

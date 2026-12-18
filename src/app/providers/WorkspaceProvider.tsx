@@ -15,6 +15,7 @@ import type { EditorSurface } from '@/editor/surface'
 import { folderIdOf } from '@/features/folders/folderRules'
 import { useFolderWorkspace, type FolderWorkspace, type MovableItem } from '@/features/folders/useFolderWorkspace'
 import { ambiguousNames, displayTitle } from '@/features/notes/displayName'
+import { clearNoteLink, linkedNoteId, openInNewTab } from '@/features/notes/noteLink'
 import { useNotes } from '@/features/notes/useNotes'
 import { formatOf, MARKDOWN_MIME_TYPE, toFileName, type TitleValidation } from '@/features/notes/noteRules'
 import { useSettings } from '@/features/settings/useSettings'
@@ -38,8 +39,10 @@ export interface EditorHandle {
 
 export type WorkspaceDialog =
   | { type: 'quick-open' }
+  | { type: 'command-palette' }
   | { type: 'rename'; noteId: string }
-  | { type: 'folder-create'; parentId: string | null }
+  /** `onCreated`: not called if the user gives up. */
+  | { type: 'folder-create'; parentId: string | null; onCreated?(): void }
   | { type: 'folder-rename'; folderId: string }
   | { type: 'folder-delete'; folderId: string }
   | { type: 'move'; item: MovableItem }
@@ -58,15 +61,21 @@ interface WorkspaceContextValue {
   /** `undefined` while loading, `null` when the empty editor is shown. */
   activeNote: Note | null | undefined
   openNote(id: string): void
-  /** In the root, unless a folder is given. */
-  createNote(folderId?: string): Promise<void>
+  /** The one open in this tab before the current one, if it still exists: going back and forth alternates the two. */
+  previousNote: Note | null
+  /** False if there is none. */
+  openPreviousNote(): boolean
+  /** In another browser tab; this one stays as it is. Call it directly from the click or key. */
+  openNoteInNewTab(id: string): void
+  /** In the root, unless a folder is given. Like the other actions here, tells the user if it fails; false then. */
+  createNote(folderId?: string): Promise<boolean>
   createNoteFromDraft(content: string, fromId?: string): Promise<Note>
   activateNote(id: string): void
   /** False until the notes and the last opened note have been read. */
   ready: boolean
-  deleteNote(id: string): Promise<void>
-  /** Creates an independent `.md` copy and opens it. */
-  duplicateNote(id: string): Promise<void>
+  deleteNote(id: string): Promise<boolean>
+  /** Creates an independent copy in the same folder and opens it. Null if it could not. */
+  duplicateNote(id: string): Promise<Note | null>
   renameNote(id: string, title: string): Promise<TitleValidation>
   saveNow(): Promise<void>
   downloadActive(): Promise<void>
@@ -110,10 +119,30 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, [accountId])
 
   const lastOpenedId = settings.preferences.lastOpenedNoteId
+  // `lastOpenedId` is shared by all tabs and only says where to start: from then on, what
+  // another tab opens must not change the note of this one.
+  const [startId, setStartId] = useState<string | null>(null)
+  /** The note this tab was opened for (see `noteLink.ts`). */
+  const [linkedId] = useState(() => linkedNoteId())
+  const linkWorks = linkedId !== null && (notes?.some((n) => n.id === linkedId) ?? false)
+  const preferredId = startId ?? (linkWorks ? linkedId : lastOpenedId)
   const autoId =
-    notes && settingsLoaded ? (notes.some((n) => n.id === lastOpenedId) ? lastOpenedId : (notes[0]?.id ?? null)) : undefined
+    notes && settingsLoaded ? (notes.some((n) => n.id === preferredId) ? preferredId : (notes[0]?.id ?? null)) : undefined
+  if (autoId && autoId !== startId) setStartId(autoId)
   const activeNoteId = selectedId === undefined ? autoId : selectedId
   const initialized = activeNoteId !== undefined
+
+  // Every note shown in this tab, the last one first. Not stored nor shared: each tab goes back
+  // to its own. Deleted ones stay, only skipped, so that a restored one is found again.
+  const [opened, setOpened] = useState<readonly string[]>([])
+  if (activeNoteId && opened[0] !== activeNoteId) setOpened([activeNoteId, ...opened.filter((id) => id !== activeNoteId)])
+  const previousNote = useMemo(() => {
+    for (const id of opened) {
+      const note = id === activeNoteId ? undefined : notes?.find((n) => n.id === id)
+      if (note) return note
+    }
+    return null
+  }, [opened, activeNoteId, notes])
 
   // Read the active note by id rather than from the list: a note that was just
   // created is selected before the list query sees it, and the editor must not
@@ -134,13 +163,22 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             ? activeResult.note
             : null
 
-  // Remember the open note across sessions (writes to IndexedDB only).
+  // Every way of opening a note ends here. Written only when this tab opens one, never in answer
+  // to what is stored: two tabs correcting each other's value would go on forever.
   const openId = activeNote?.id
   useEffect(() => {
-    if (openId !== undefined && openId !== lastOpenedId) {
-      void settingsRepository.updatePreferences({ lastOpenedNoteId: openId })
-    }
-  }, [openId, lastOpenedId])
+    if (openId === undefined) return
+    settingsRepository.recordOpenedNote(openId).catch((error) => console.error('Saving the last opened note failed', error))
+  }, [openId])
+
+  useEffect(() => {
+    if (linkedId === null || activeNoteId === undefined || activeNoteId === linkedId) return
+    clearNoteLink()
+  }, [linkedId, activeNoteId])
+  const linkBroken = linkedId !== null && initialized && startId !== linkedId && !opened.includes(linkedId)
+  useEffect(() => {
+    if (linkBroken) toast.error('Esta anotação não foi encontrada neste dispositivo.', { id: 'note-link' })
+  }, [linkBroken])
 
   const sidebarOpen = isMobile ? mobileSidebarOpen : settings.preferences.sidebarOpen
   const setSidebarOpen = useCallback(
@@ -152,6 +190,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   )
 
   const revealFolder = folders.reveal
+  const { revealHere, map: folderMap } = folders
+  // Opened for a note inside folders: show where it is, once, without touching the other tabs.
+  const linkedFolderId = linkWorks ? folderIdOf(notes!.find((n) => n.id === linkedId)!) : null
+  const linkRevealed = useRef(false)
+  useEffect(() => {
+    if (linkRevealed.current || linkedFolderId === null || !folderMap.has(linkedFolderId)) return
+    linkRevealed.current = true
+    revealHere(linkedFolderId)
+  }, [linkedFolderId, folderMap, revealHere])
   const openNote = useCallback(
     (id: string) => {
       void editorRef.current?.flush()
@@ -165,6 +212,17 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [isMobile, notes, revealFolder],
   )
 
+  const openPreviousNote = useCallback(() => {
+    if (!previousNote) return false
+    openNote(previousNote.id)
+    return true
+  }, [previousNote, openNote])
+
+  const openNoteInNewTab = useCallback((id: string) => {
+    void editorRef.current?.flush() // the new tab reads what was just typed
+    openInNewTab(id)
+  }, [])
+
   const createNote = useCallback(async (folderId?: string) => {
     try {
       await editorRef.current?.flush()
@@ -173,8 +231,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       revealFolder(folderIdOf(note))
       if (isMobile) setMobileSidebarOpen(false)
       requestAnimationFrame(() => editorRef.current?.surface?.focus())
+      return true
     } catch (error) {
       reportStorageError('Não foi possível criar a anotação.', error)
+      return false
     }
   }, [isMobile, revealFolder])
 
@@ -203,7 +263,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         if (id === activeNoteId) await editorRef.current?.flush()
         const index = notes?.findIndex((n) => n.id === id) ?? -1
         const removed = await notesRepository.remove(id)
-        if (!removed) return
+        if (!removed) return false
         if (id === activeNoteId) {
           const rest = notes?.filter((n) => n.id !== id) ?? []
           setActiveNoteId(rest[Math.min(Math.max(index, 0), rest.length - 1)]?.id ?? null)
@@ -220,8 +280,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             },
           },
         })
+        return true
       } catch (error) {
         reportStorageError('Não foi possível excluir a anotação.', error)
+        return false
       }
     },
     [activeNoteId, notes, nameOf],
@@ -232,12 +294,17 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       try {
         if (id === activeNoteId) await editorRef.current?.flush() // the copy includes what was just typed
         const copy = await notesRepository.duplicate(id)
-        if (copy) openNote(copy.id)
+        if (copy) {
+          openNote(copy.id)
+          revealFolder(folderIdOf(copy)) // not in the list yet, so `openNote` does not know where it is
+        }
+        return copy
       } catch (error) {
         reportStorageError('Não foi possível duplicar a anotação.', error)
+        return null
       }
     },
-    [activeNoteId, openNote],
+    [activeNoteId, openNote, revealFolder],
   )
 
   const renameNote = useCallback(async (id: string, title: string) => {
@@ -272,6 +339,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     folders,
     activeNote,
     openNote,
+    previousNote,
+    openPreviousNote,
+    openNoteInNewTab,
     createNote,
     createNoteFromDraft,
     activateNote,

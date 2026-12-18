@@ -9,7 +9,7 @@ Este documento registra a análise dos requisitos, os riscos identificados, as e
 | R1 | O escopo `drive.file` só enxerga arquivos **criados pelo próprio app** (mesmo Client ID). Um arquivo criado à mão na pasta do Drive não aparece. | Aceito: é o escopo mínimo e funciona entre dispositivos, porque todos usam o mesmo Client ID. Fica documentado para o usuário. Importar arquivos externos, se um dia for necessário, deve usar o Google Picker, que concede acesso arquivo a arquivo, sem ampliar o escopo. |
 | R2 | O Google Identity Services, no modelo de token para SPA, **não fornece refresh token** nem renovação silenciosa. O access token dura o que o Google informar em `expires_in` (cerca de 1 h), e um novo só pode ser pedido com `requestAccessToken()` a partir de um gesto do usuário. | O token fica só em memória. Persistimos apenas o e-mail (como `login_hint`) e o fato de a conta estar conectada. **Não há renovação automática.** Quando o token expira, é rejeitado ou a página é recarregada, a sincronização para, a fila fica intacta e o indicador mostra "Sincronização pausada" (perda durante o uso) ou "Reautorização necessária" (app recém-aberto). Cerca de 5 min antes da pausa, um aviso oferece a renovação. O clique em "Renovar" usa `prompt: ''` + `login_hint`, então quem já consentiu não vê a tela de consentimento de novo. A edição local continua normalmente. Detalhes na seção 7.1. |
 | R3 | A Drive API v3 **não tem escrita condicional** (não há `If-Match`/ETag). Entre o "verificar `md5Checksum`" e o "enviar", outro dispositivo pode escrever. | A janela é pequena: a verificação é feita imediatamente antes do upload. Se ela ocorrer, o Drive guarda as revisões anteriores do arquivo (via `revisions` API), então nada é perdido de forma irrecuperável. A limitação fica documentada. |
-| R4 | O Chrome **não deixa a página interceptar Ctrl+N** em aba comum (a tecla abre uma nova janela). | Ctrl+N funciona no PWA instalado. Na aba do navegador há a alternativa **Alt+N** e o menu Arquivo. |
+| R4 | O Chrome **não deixa a página interceptar Ctrl+N** em aba comum (a tecla abre uma nova janela). | Ctrl+N funciona no PWA instalado. Na aba do navegador há a alternativa **Alt+N** e o menu Arquivo. Com **Ctrl+Tab** é igual, no Chrome e no Firefox: a anotação anterior usa **Alt+Q**. |
 | R5 | O IndexedDB pode ser apagado pelo navegador quando falta espaço, ou pelo Safari após 7 dias sem uso, se o app não estiver instalado. | Chamamos `navigator.storage.persist()` na inicialização e mostramos o resultado nas configurações. A sincronização com o Drive é a garantia definitiva. |
 | R6 | Fechar a aba durante o debounce de salvamento. | Debounce curto (400 ms), mais *flush* imediato em `visibilitychange` (hidden), `pagehide`, troca de nota, perda de foco e Ctrl+S. Se ainda houver alteração não gravada, o `beforeunload` pede confirmação. |
 | R7 | Várias abas abertas ao mesmo tempo. | O Dexie (`liveQuery` com BroadcastChannel) propaga as mudanças entre abas. Na Fase 2, a sincronização roda sob `navigator.locks` (um único executor por origem). Limitação: editar **a mesma** nota em duas abas ao mesmo tempo faz valer a última gravação local. |
@@ -55,7 +55,7 @@ interface SyncQueueItem {
 interface Settings {
   id: 'app'
   theme: 'light' | 'dark' | 'system'
-  preferences: { wordWrap; fontSize; showStatusBar; sidebarOpen; lastOpenedNoteId; expandedFolders }
+  preferences: { wordWrap; fontSize; showStatusBar; sidebarOpen; lastOpenedNoteId; recentNoteIds; recentCommandIds; expandedFolders }
 }
 ```
 

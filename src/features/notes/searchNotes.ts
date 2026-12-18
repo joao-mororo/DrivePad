@@ -7,7 +7,8 @@ export interface SearchResult {
   snippet: string | null
 }
 
-const normalize = (s: string) => s.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase()
+/** Without accents and in lower case: how texts are compared in searches. */
+export const normalize = (s: string) => s.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase()
 
 /**
  * Accent- and case-insensitive search. Title matches rank above content

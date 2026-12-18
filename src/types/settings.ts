@@ -14,6 +14,10 @@ export interface Preferences {
   showStatusBar: boolean
   sidebarOpen: boolean
   lastOpenedNoteId: string | null
+  /** Notes opened on this device, the last one first (may include deleted ones). See `RECENT_NOTES_MAX`. */
+  recentNoteIds: string[]
+  /** Commands carried out from the palette, the last one first. See `RECENT_COMMANDS_MAX`. */
+  recentCommandIds: string[]
   /** IDs of the folders open in the sidebar. */
   expandedFolders: string[]
   /** Folder and note icons in the sidebar. At least one of these two is always on. */
@@ -30,6 +34,9 @@ export interface Settings {
   preferences: Preferences
 }
 
+export const RECENT_NOTES_MAX = 20
+export const RECENT_COMMANDS_MAX = 10
+
 export const FONT_SIZE_MIN = 10
 export const FONT_SIZE_MAX = 32
 
@@ -43,6 +50,8 @@ export const DEFAULT_SETTINGS: Settings = {
     showStatusBar: true,
     sidebarOpen: true,
     lastOpenedNoteId: null,
+    recentNoteIds: [],
+    recentCommandIds: [],
     expandedFolders: [],
     showTreeIcons: true,
     showTreeArrows: false,

@@ -9,9 +9,10 @@ import { notepadTimestamp } from '@/utils/text'
 /**
  * Global Notepad-style shortcuts. Ctrl on Windows/Linux, ⌘ on macOS.
  * Undo/redo (Ctrl+Z / Ctrl+Y / ⌘⇧Z) are left to the editor, which also handles its
- * own keys first (formatting shortcuts in visual mode).
+ * own keys first (formatting shortcuts in visual mode). That includes Ctrl+K, which
+ * is the link there when there is text selected or a link at the caret.
  * Ctrl+N cannot be intercepted by pages in Chrome tabs, hence Alt+N
- * (docs/ARCHITECTURE.md, R4).
+ * (docs/ARCHITECTURE.md, R4). Ctrl+Tab cannot either: Alt+Q goes back to the previous note.
  */
 export function useKeyboardShortcuts() {
   const ws = useWorkspace()
@@ -20,9 +21,17 @@ export function useKeyboardShortcuts() {
 
   // Effect event: always sees the latest state without re-subscribing.
   const onKeyDown = useEffectEvent((e: KeyboardEvent) => {
-    if (e.defaultPrevented || e.isComposing || ws.dialog !== null) return
+    if (e.defaultPrevented || e.isComposing) return
     const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
     const key = e.key.toLowerCase()
+    const paletteOpen = ws.dialog?.type === 'command-palette'
+    // The only one that also works with its own window open, to close it.
+    if (mod && !e.shiftKey && !e.altKey && key === 'k' && (ws.dialog === null || paletteOpen)) {
+      e.preventDefault()
+      if (!e.repeat) ws.setDialog(paletteOpen ? null : { type: 'command-palette' })
+      return
+    }
+    if (ws.dialog !== null) return
     const run = (action: () => void) => {
       e.preventDefault()
       action()
@@ -30,6 +39,10 @@ export function useKeyboardShortcuts() {
 
     if ((mod && !e.shiftKey && !e.altKey && key === 'n') || (e.altKey && !mod && key === 'n')) {
       return run(() => void ws.createNote())
+    }
+    // On a Mac, ⌥Q types another character: there it is the key that counts.
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (key === 'q' || (isMac && e.code === 'KeyQ'))) {
+      return run(() => void (!e.repeat && ws.openPreviousNote()))
     }
     if (mod && !e.altKey) {
       switch (key) {

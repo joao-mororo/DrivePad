@@ -4,8 +4,7 @@ import { useWorkspace } from '@/app/providers/WorkspaceProvider'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { displayTitle } from '@/features/notes/displayName'
-import { folderMoveError, noteMoveError, ROOT_LABEL } from '@/features/folders/folderRules'
-import { treeRows } from '@/features/folders/treeRows'
+import { moveDestinations } from '@/features/folders/moveDestinations'
 import type { MovableItem } from '@/features/folders/useFolderWorkspace'
 import { cn } from '@/lib/utils'
 import type { Folder } from '@/types/folder'
@@ -36,16 +35,10 @@ function MoveForm({ item, source, onDone }: { item: MovableItem; source: Note | 
   const [picked, setPicked] = useState<string | undefined>(undefined)
   const { list, map } = folders
 
-  const options = useMemo(() => {
-    const errorFor = (id: string | null) => ('title' in source ? noteMoveError(source, id, map) : folderMoveError(source, id, map))
-    const everything = new Set(map.keys())
-    return [
-      { value: ROOT_VALUE, name: ROOT_LABEL, depth: 0, error: errorFor(null) },
-      ...treeRows(list, [], everything).flatMap((row) =>
-        row.type === 'folder' ? [{ value: row.folder.id, name: row.folder.name, depth: row.depth + 1, error: errorFor(row.folder.id) }] : [],
-      ),
-    ]
-  }, [source, list, map])
+  const options = useMemo(
+    () => moveDestinations(source, list, map).map(({ id, ...place }) => ({ ...place, value: id ?? ROOT_VALUE })),
+    [source, list, map],
+  )
   // A place that stopped being valid meanwhile (another tab, a sync) cannot be confirmed.
   const valid = options.some((o) => o.value === picked && o.error === null)
 

@@ -59,6 +59,8 @@ export function createNotesRepository(database: DrivePadDatabase, now: Clock = D
         format?: NoteFormat
         folderId?: string | null
         newFileExtension?: string
+        /** Stays with `accountId` even in a folder of an account: a copy of a local-only note is never sent to Drive by itself. */
+        keepAccount?: boolean
       } = {},
     ): Promise<Note> {
       return rw(async () => {
@@ -75,7 +77,7 @@ export function createNotesRepository(database: DrivePadDatabase, now: Clock = D
           createdAt: timestamp,
           updatedAt: timestamp,
           deletedAt: null,
-          accountId: folder ? folder.accountId : (input.accountId ?? null),
+          accountId: folder && !input.keepAccount ? folder.accountId : (input.accountId ?? null),
           driveFileId: null,
           folderId: folder?.id ?? null, // the root, unless asked otherwise
           syncStatus: 'pending',
@@ -155,13 +157,13 @@ export function createNotesRepository(database: DrivePadDatabase, now: Clock = D
 
     /**
      * A new, independent note with the same text, account and kind of file
-     * (`nota.markdown` → `nota (cópia).markdown`), in the root. The original is
+     * (`nota.markdown` → `nota (cópia).markdown`), in the same folder. The original is
      * only read; nothing links the two (not even in Drive).
      */
     async duplicate(id: string): Promise<Note | null> {
       const source = await database.notes.get(id)
       if (!source || source.deletedAt !== null) return null
-      return this.create({ ...copyOf(source), content: source.content, accountId: source.accountId })
+      return this.create({ ...copyOf(source), content: source.content, accountId: source.accountId, folderId: folderIdOf(source), keepAccount: true })
     },
 
     /** Logical deletion (tombstone). The content is kept until the deletion is synced. */

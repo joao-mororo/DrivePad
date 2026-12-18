@@ -68,6 +68,14 @@ function clickEmptyCell(view: EditorView, event: MouseEvent): boolean {
   return true
 }
 
+/** With nothing to turn into a link, nor a link to edit, the key is left to the app (command palette). */
+function editLink(view: EditorView, callbacks: VisualCallbacks): boolean {
+  const target = linkTarget(view.state)
+  if (view.state.selection.main.empty && !target.existing) return false
+  callbacks.onEditLink?.(target)
+  return true
+}
+
 /**
  * Visual mode: CodeMirror editing the Markdown source itself, drawn as
  * formatted text. There is no second document model and no conversion, so what
@@ -81,7 +89,7 @@ export function createVisualSurface(parent: HTMLElement, options: VisualOptions,
   const extensions: Extension = [
     config.of(optionExtensions(options)),
     EditorState.tabSize.of(4),
-    Prec.high(keymap.of([{ key: 'Mod-k', run: (view) => (callbacks.onEditLink?.(linkTarget(view.state)), true), preventDefault: true }])),
+    Prec.high(keymap.of([{ key: 'Mod-k', run: (view) => editLink(view, callbacks) }])),
     markdownLanguageSupport,
     markdownDecorations,
     caretRules,

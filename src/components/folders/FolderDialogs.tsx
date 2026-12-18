@@ -29,6 +29,7 @@ export function FolderDialogs() {
             action="Criar"
             submit={(name) => folders.create(name, shown.parentId)}
             onDone={close}
+            onSuccess={shown.onCreated}
           />
         )}
         {shown?.type === 'folder-rename' && folder && (
@@ -55,6 +56,7 @@ function FolderNameForm(props: {
   action: string
   submit(name: string): Promise<FolderResult<unknown>>
   onDone(): void
+  onSuccess?(): void
 }) {
   const [value, setValue] = useState(props.initial)
   const [error, setError] = useState<string | null>(null)
@@ -66,8 +68,10 @@ function FolderNameForm(props: {
     setBusy(true)
     const result = await props.submit(value)
     setBusy(false)
-    if (result.ok) props.onDone()
-    else setError(result.error)
+    if (result.ok) {
+      props.onSuccess?.()
+      props.onDone()
+    } else setError(result.error)
   }
 
   return (

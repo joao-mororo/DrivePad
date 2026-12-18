@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { toast } from 'sonner'
 import { reportStorageError } from '@/lib/reportStorageError'
@@ -24,9 +24,12 @@ export interface FolderWorkspace {
   setExpanded(ids: readonly string[], expanded: boolean): void
   /** Expands every folder on the way to it, itself included. */
   reveal(folderId: string | null): void
+  /** The same, but only in this tab: the open folders are otherwise shared by all. */
+  revealHere(folderId: string): void
   create(name: string, parentId: string | null): Promise<FolderResult<unknown>>
   rename(id: string, name: string): Promise<FolderResult<unknown>>
-  move(item: MovableItem, targetId: string | null): Promise<void>
+  /** Tells the user how it went; false if it did not move. */
+  move(item: MovableItem, targetId: string | null): Promise<boolean>
   /** The notes inside go to the root. */
   remove(id: string): Promise<void>
   link(id: string, account: DriveAccount): Promise<void>
@@ -38,9 +41,11 @@ const NONE: readonly Folder[] = []
 export function useFolderWorkspace(accountId: string | null, preferences: Preferences): FolderWorkspace {
   const list = useLiveQuery(() => foldersRepository.listActive(), []) ?? NONE
   const map = useMemo(() => byId(list), [list])
-  const expanded = useMemo(() => new Set(preferences.expandedFolders), [preferences.expandedFolders])
+  const [openHere, setOpenHere] = useState<readonly string[]>([])
+  const expanded = useMemo(() => new Set([...preferences.expandedFolders, ...openHere]), [preferences.expandedFolders, openHere])
 
   const setExpanded = useCallback((ids: readonly string[], on: boolean) => {
+    if (!on) setOpenHere((open) => (open.length === 0 ? open : open.filter((id) => !ids.includes(id))))
     void settingsRepository.setFoldersExpanded(ids, on).catch((error) => console.error('Saving expanded folders failed', error))
   }, [])
 
@@ -51,6 +56,8 @@ export function useFolderWorkspace(accountId: string | null, preferences: Prefer
     },
     [map, expanded, setExpanded],
   )
+
+  const revealHere = useCallback((folderId: string) => setOpenHere(ancestryOf(map, folderId).map((f) => f.id)), [map])
 
   const create = useCallback(
     async (name: string, parentId: string | null): Promise<FolderResult<unknown>> => {
@@ -89,14 +96,15 @@ export function useFolderWorkspace(accountId: string | null, preferences: Prefer
         }
       }
       const item = type === 'note' ? await notesRepository.get(id) : await foldersRepository.get(id)
-      if (!item) return
+      if (!item) return false
       const from = 'parentId' in item ? item.parentId : folderIdOf(item)
-      if (!(await attempt(targetId))) return
+      if (!(await attempt(targetId))) return false
       const name = 'name' in item ? item.name : displayTitle(item.title)
       toast(targetId === null ? `"${name}" foi movida para a raiz.` : `"${name}" foi movida para ${folderPath(map, targetId)}.`, {
         duration: 8000,
         action: { label: 'Desfazer', onClick: () => void attempt(from) },
       })
+      return true
     },
     [map],
   )
@@ -137,7 +145,7 @@ export function useFolderWorkspace(accountId: string | null, preferences: Prefer
   }, [])
 
   return useMemo(
-    () => ({ list, map, expanded, setExpanded, reveal, create, rename, move, remove, link }),
-    [list, map, expanded, setExpanded, reveal, create, rename, move, remove, link],
+    () => ({ list, map, expanded, setExpanded, reveal, revealHere, create, rename, move, remove, link }),
+    [list, map, expanded, setExpanded, reveal, revealHere, create, rename, move, remove, link],
   )
 }

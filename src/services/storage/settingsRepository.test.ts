@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DrivePadDatabase } from '@/database/db'
-import { DEFAULT_SETTINGS } from '@/types/settings'
+import { DEFAULT_SETTINGS, RECENT_COMMANDS_MAX, RECENT_NOTES_MAX } from '@/types/settings'
 import { createSettingsRepository } from './settingsRepository'
 
 let database: DrivePadDatabase
@@ -100,4 +100,36 @@ describe('sidebar indicators', () => {
     expect(done.filter(Boolean)).toHaveLength(1)
     expect(await shown()).toContain(true)
   })
+})
+
+describe('recent notes', () => {
+  const recent = async () => (await createSettingsRepository(database).load()).preferences.recentNoteIds
+
+  it('the last opened comes first, without duplicates, and the history survives a restart', async () => {
+    const repo = createSettingsRepository(database)
+    for (const id of ['a', 'b', 'c', 'a']) await repo.recordOpenedNote(id)
+    expect(await recent()).toEqual(['a', 'c', 'b'])
+    database.close()
+    await database.open()
+    expect(await recent()).toEqual(['a', 'c', 'b'])
+  })
+
+  it('keeps a limited number, and simultaneous openings do not undo each other', async () => {
+    const repo = createSettingsRepository(database)
+    await Promise.all(Array.from({ length: RECENT_NOTES_MAX + 5 }, (_, i) => repo.recordOpenedNote(`n${i}`)))
+    expect(await recent()).toHaveLength(RECENT_NOTES_MAX)
+    expect((await recent())[0]).toBe(`n${RECENT_NOTES_MAX + 4}`)
+  })
+})
+
+it('recent commands: the last one first, once each, at most a few, and still there after a restart', async () => {
+  const repo = createSettingsRepository(database)
+  for (const id of ['a', 'b', 'b', 'a']) await repo.recordRecentCommand(id)
+  expect((await repo.load()).preferences).toMatchObject({ recentCommandIds: ['a', 'b'], recentNoteIds: [], lastOpenedNoteId: null })
+  for (let i = 0; i < RECENT_COMMANDS_MAX + 3; i++) await repo.recordRecentCommand(`c${i}`)
+  database.close()
+  await database.open()
+  const { recentCommandIds } = (await repo.load()).preferences
+  expect(recentCommandIds).toHaveLength(RECENT_COMMANDS_MAX)
+  expect(recentCommandIds[0]).toBe(`c${RECENT_COMMANDS_MAX + 2}`)
 })

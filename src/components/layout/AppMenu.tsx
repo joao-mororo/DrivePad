@@ -58,6 +58,9 @@ export function AppMenu() {
           <MenubarItem onSelect={() => ws.setDialog({ type: 'quick-open' })}>
             Abrir… <MenubarShortcut>{shortcut('Mod', 'O')}</MenubarShortcut>
           </MenubarItem>
+          <MenubarItem onSelect={() => ws.setDialog({ type: 'command-palette' })}>
+            Paleta de comandos… <MenubarShortcut>{shortcut('Mod', 'K')}</MenubarShortcut>
+          </MenubarItem>
           <MenubarItem disabled={!hasNote} onSelect={() => void ws.saveNow()}>
             Salvar <MenubarShortcut>{shortcut('Mod', 'S')}</MenubarShortcut>
           </MenubarItem>

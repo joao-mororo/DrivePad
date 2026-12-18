@@ -146,14 +146,15 @@ describe('Markdown documents', () => {
     ['Nota.MD', 'Nota (cópia).MD'],
     ['nota', 'nota (cópia)'],
     ['nota.md.txt', 'nota (cópia).txt'],
-  ])('a copy of %s is %s, in the root and from a folder, also on the other device', async (name, expected) => {
+  ])('a copy of %s is %s, in the same folder, also on the other device', async (name, expected) => {
     const { note, fileId } = await legacyNote(name, 'texto')
     const before = { ...drive.files.get(fileId)! }
     const first = (await laptop.notes.duplicate(note.id))!
     expect(`${first.title}`).not.toMatch(/\.(md|txt|markdown)/i)
-    await laptop.notes.move(note.id, await laptop.folder('Pasta'))
+    const folder = await laptop.folder('Pasta')
+    await laptop.notes.move(note.id, folder)
     const second = (await laptop.notes.duplicate(note.id))!
-    expect([first.folderId, second.folderId]).toEqual([null, null])
+    expect([first.folderId, second.folderId]).toEqual([null, folder])
     await laptop.sync()
     expect(drive.noteFile(first.id)?.name).toBe(expected)
     expect(drive.noteFile(second.id)?.name).toBe(expected.replace('(cópia)', '(cópia) 2'))

@@ -35,6 +35,8 @@ npm run preview    # http://localhost:4173: testar instalação e modo offline
 |------|-----------------|-------|
 | Nova anotação | Ctrl+N (no app instalado) · Alt+N | ⌘N · ⌥N |
 | Abrir / pesquisar anotações | Ctrl+O | ⌘O |
+| Voltar à anotação anterior (de novo: alterna entre as duas) | Alt+Q | ⌥Q |
+| Paleta de comandos: anotações, pastas e ações | Ctrl+K | ⌘K |
 | Localizar na anotação | Ctrl+F | ⌘F |
 | Salvar agora (o salvamento já é automático) | Ctrl+S | ⌘S |
 | Desfazer / Refazer | Ctrl+Z / Ctrl+Y | ⌘Z / ⌘⇧Z |
@@ -51,14 +53,20 @@ npm run preview    # http://localhost:4173: testar instalação e modo offline
 |------|-----------------|-------|
 | Negrito / Itálico / Código | Ctrl+B / I / E | ⌘B / I / E |
 | Tachado | Ctrl+Shift+X | ⌘⇧X |
-| Link | Ctrl+K | ⌘K |
+| Link (com texto selecionado ou o cursor em um link; senão, abre a paleta) | Ctrl+K | ⌘K |
 | Lista numerada / com marcadores / de tarefas | Ctrl+Shift+7 / 8 / 9 | ⌘⇧7 / 8 / 9 |
 | Título 1 a 6 / texto normal | Ctrl+Alt+1…6 / 0 | ⌘⌥1…6 / 0 |
 | Marcar tarefa / sair do bloco | Ctrl+Enter | ⌘Enter |
 | Recuar / desfazer recuo | Tab / Shift+Tab | Tab / ⇧Tab |
 | Abrir link | Ctrl+clique | ⌘+clique |
 
-O Chrome não permite que páginas interceptem Ctrl+N em uma aba comum; por isso existe o Alt+N.
+O Chrome não permite que páginas interceptem Ctrl+N em uma aba comum; por isso existe o Alt+N. Com Ctrl+Tab é igual (no Firefox também): por isso a anotação anterior é Alt+Q.
+
+### Paleta de comandos
+
+Sem digitar nada, mostra as anotações recentes e as ações. Para procurar só um tipo de coisa, comece com `>` (comandos), `@` (anotações) ou `#` (pastas).
+
+Abaixo do nome de cada anotação aparece o caminho da pasta em que ela está. Enter abre a anotação escolhida. Tab, o botão **⋯** ou o botão direito mostram o que fazer com ela: abrir em nova aba, renomear, duplicar, mover ou excluir (sempre com confirmação). Digitar o nome de uma dessas ações, sem escolher uma anotação antes, vale para a que está aberta. Esc volta um passo.
 
 ## Pastas
 
@@ -69,7 +77,7 @@ O Chrome não permite que páginas interceptem Ctrl+N em uma aba comum; por isso
 - **Exibir → Mostrar ícones** e **Mostrar setas** mudam a aparência da lista, só neste dispositivo. Pelo menos um dos dois fica sempre ativo.
 - Na lista: setas do teclado para navegar, abrir e fechar pastas; F2 renomeia; Del exclui; o botão direito abre o menu.
 - Excluir uma pasta não exclui anotações: elas voltam para a raiz. No Google Drive, a pasta **não** é excluída: ela fica lá, sem as anotações, e deixa de fazer parte do DrivePad. O app só enxerga os arquivos que criou e não tem como garantir que não há outros dentro dela. Para excluí-la, confira o conteúdo no site do Drive.
-- **Duplicar** mantém o tipo do arquivo: `nota.md` vira `nota (cópia).md`, e `nota.txt` vira `nota (cópia).txt`. A cópia fica na raiz.
+- **Duplicar** mantém o tipo do arquivo: `nota.md` vira `nota (cópia).md`, e `nota.txt` vira `nota (cópia).txt`. A cópia fica na mesma pasta.
 - No Google Drive, são pastas de verdade dentro de **DrivePad**. Pastas criadas à mão no Drive não aparecem no app.
 
 ## Estrutura

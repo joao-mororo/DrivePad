@@ -1,4 +1,4 @@
-import { PanelLeftOpen, Settings } from 'lucide-react'
+import { PanelLeftOpen, Search, Settings } from 'lucide-react'
 import { useWorkspace } from '@/app/providers/WorkspaceProvider'
 import { AppMenu } from '@/components/layout/AppMenu'
 import { EditedIndicator } from '@/components/notes/EditedIndicator'
@@ -29,6 +29,12 @@ export function TopBar() {
       <div className="ml-auto flex min-w-0 items-center *:shrink-0 sm:gap-0.5 *:data-edited:shrink">
         <SyncIndicator />
         <EditedIndicator />
+        {/* Elsewhere there is the keyboard shortcut, and the File menu. */}
+        {isMobile && (
+          <Button variant="ghost" size="icon-sm" aria-label="Buscar e executar comandos" onClick={() => setDialog({ type: 'command-palette' })}>
+            <Search />
+          </Button>
+        )}
         <Tooltip>
           <TooltipTrigger asChild>
             <Button variant="ghost" size="icon-sm" aria-label="Configurações" onClick={() => setDialog({ type: 'settings' })}>
