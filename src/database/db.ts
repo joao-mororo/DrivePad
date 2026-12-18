@@ -1,9 +1,10 @@
-import Dexie, { type EntityTable } from 'dexie'
+import Dexie, { type EntityTable, type Table } from 'dexie'
+import type { Asset, AssetBlob, AssetFile } from '@/types/asset'
 import type { Folder } from '@/types/folder'
 import type { DriveAccount } from '@/types/google'
 import type { Note, NoteRevision, SyncQueueItem } from '@/types/note'
 import type { Settings } from '@/types/settings'
-import { DB_NAME, SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4 } from './schema'
+import { DB_NAME, SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5 } from './schema'
 
 export class DrivePadDatabase extends Dexie {
   notes!: EntityTable<Note, 'id'>
@@ -12,6 +13,10 @@ export class DrivePadDatabase extends Dexie {
   driveAccounts!: EntityTable<DriveAccount, 'accountId'>
   noteRevisions!: EntityTable<NoteRevision, 'id'>
   folders!: EntityTable<Folder, 'id'>
+  assets!: EntityTable<Asset, 'id'>
+  assetBlobs!: EntityTable<AssetBlob, 'id'>
+  /** Key: [accountId, assetId]. */
+  assetFiles!: Table<AssetFile, [string, string]>
 
   constructor(name = DB_NAME) {
     super(name)
@@ -39,6 +44,7 @@ export class DrivePadDatabase extends Dexie {
           })
       })
     this.version(4).stores(SCHEMA_V4)
+    this.version(5).stores(SCHEMA_V5)
   }
 }
 

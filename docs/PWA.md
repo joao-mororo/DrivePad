@@ -121,7 +121,7 @@ Offline, as alterações ficam na fila e aguardam conexão e autorização váli
 - Após reabrir o app, a sincronização com o Google exige reautorização (o token não é persistido, por segurança). A edição local não é afetada.
 - `npm audit` aponta 4 vulnerabilidades moderadas em dependências **de build** (`glob`/`minimatch`, via `workbox-build`). Nenhuma está no código entregue ao navegador (`npm audit --omit=dev`: 0).
 - A proteção da atualização cobre o texto do editor e a fila. Texto digitado e não confirmado **dentro de um diálogo aberto** pode se perder se o usuário clicar em Atualizar com o diálogo aberto. Isso inclui o campo de renomear e a edição em "Combinar" no diálogo de conflito. A nota em si não é afetada.
-- Se uma versão futura mudar o esquema do IndexedDB, será preciso tratar o evento `versionchange` do Dexie. O motivo: uma aba antiga aberta bloquearia a migração. Esta fase não mudou o esquema.
+- **Mudança no esquema do IndexedDB (versão 5, ainda não publicada):** uma aba antiga aberta solta o banco sozinha e continua gravando. Se alguma não soltar, a versão nova mostra "Feche as outras abas do DrivePad para continuar a atualização." e espera, sem forçar nada (detalhes em [ARCHITECTURE.md](ARCHITECTURE.md), seção 11.2). Testado no Chromium e no Firefox. **Falta testar no iPhone**, onde abas em segundo plano ficam suspensas: a versão 5 não deve ser publicada antes disso.
 - O app é um único pacote JS de cerca de 630 KB (190 KB com gzip). Funciona offline, mas a primeira visita baixa tudo de uma vez.
 
 ## Como testar a instalação em navegadores reais

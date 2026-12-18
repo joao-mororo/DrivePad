@@ -6,7 +6,7 @@ import type { EditorSurface } from '../surface'
 import { caretRules, restingPlace } from './caret'
 import { visualCommands } from './commands'
 import { markdownDecorations, setFindMatch } from './decorations'
-import { linkTarget, type LinkTarget } from './format'
+import { isAssetImage, linkTarget, type LinkTarget } from './format'
 import { markdownLanguageSupport } from './language'
 import { openLink } from './links'
 import { linkTooltip } from './linkTooltip'
@@ -71,7 +71,7 @@ function clickEmptyCell(view: EditorView, event: MouseEvent): boolean {
 /** With nothing to turn into a link, nor a link to edit, the key is left to the app (command palette). */
 function editLink(view: EditorView, callbacks: VisualCallbacks): boolean {
   const target = linkTarget(view.state)
-  if (view.state.selection.main.empty && !target.existing) return false
+  if ((view.state.selection.main.empty && !target.existing) || isAssetImage(target)) return false
   callbacks.onEditLink?.(target)
   return true
 }

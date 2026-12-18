@@ -1,5 +1,6 @@
 import { DrivePadDatabase } from '@/database/db'
 import { byId, folderIdOf, folderPath } from '@/features/folders/folderRules'
+import { createAppFolderService } from '@/services/google/appFolder'
 import { createAccountsRepository } from '@/services/storage/accountsRepository'
 import { createFoldersRepository } from '@/services/storage/foldersRepository'
 import { createNotesRepository } from '@/services/storage/notesRepository'
@@ -13,7 +14,7 @@ import { fakeAuth, type FakeDrive } from './fakeDrive'
  * A simulated device: its own IndexedDB, queue, lock and token, sharing the
  * given FakeDrive with every other device.
  */
-export async function createDevice(drive: FakeDrive, user: DriveUser | null) {
+export async function createDevice(drive: FakeDrive, user: DriveUser | null, { allowFolderCreation = true } = {}) {
   const db = new DrivePadDatabase(`test-${crypto.randomUUID()}`)
   await db.open()
   let clock = Date.UTC(2026, 5, 1)
@@ -25,7 +26,8 @@ export async function createDevice(drive: FakeDrive, user: DriveUser | null) {
   const folders = createFoldersRepository(db, now)
   // Deterministic jitter; time advances on every call.
   const store = createSyncStore(db, now, () => 0.5)
-  const engine = createSyncEngine({ drive: api, store, accounts, withLock: createMemoryLock() })
+  const engine = createSyncEngine({ drive: api, store, accounts, withLock: createMemoryLock(), allowFolderCreation })
+  const appFolder = createAppFolderService({ drive: api, accounts, withLock: createMemoryLock(), allowCreate: allowFolderCreation })
   let current = user
   if (user) await accounts.connect(user)
 
@@ -50,6 +52,11 @@ export async function createDevice(drive: FakeDrive, user: DriveUser | null) {
     sync(shouldContinue?: () => boolean) {
       if (!current) throw new Error('device has no account')
       return engine.run(current.permissionId, shouldContinue)
+    },
+    /** What connecting the account does before any sync. */
+    prepareFolder() {
+      if (!current) throw new Error('device has no account')
+      return appFolder.ensure(current.permissionId)
     },
     /** Lets every failed item be retried now (skips the backoff wait). */
     async expireBackoff() {

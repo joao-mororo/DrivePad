@@ -25,6 +25,18 @@ export const FOLDER_ID_KEY = 'drivepadFolderId'
  * exist. So a deleted folder stays in Drive as an ordinary one.
  */
 export const RELEASED_MARKER = { key: 'drivepad', value: 'released' } as const
+/**
+ * Marker of a DrivePad folder that another one took the place of, and that still has copies of the same
+ * notes. Not `released`: what is in one of those is taken to the root, and these copies must stay out.
+ */
+export const REPLACED_MARKER = { key: 'drivepad', value: 'replaced' } as const
+/** The folder for images, inside DrivePad. */
+export const ASSETS_FOLDER_MARKER = { key: 'drivepad', value: 'assets-folder' } as const
+/**
+ * How long a note or a folder of notes that Drive confirmed may go without ever being shown before it is taken
+ * as gone. Never applied to the DrivePad and Assets folders: those are not created again (see appFolder.ts).
+ */
+export const UNSEEN_MS = 24 * 60 * 60_000
 const DRIVE_UPLOAD = 'https://www.googleapis.com/upload/drive/v3'
 
 const FILE_FIELDS = 'id,name,mimeType,createdTime,modifiedTime,trashed,explicitlyTrashed,parents,md5Checksum,version,appProperties'
@@ -70,13 +82,22 @@ export interface DriveApi {
   listChildren(folderId: string): Promise<DriveFile[]>
   /** Stops managing a folder: it stays in Drive, with whatever it has, and is no longer part of DrivePad. */
   releaseFolder(id: string): Promise<DriveFile>
+  /** Stops using a DrivePad folder that has only copies of what is in another one (see REPLACED_MARKER). Nothing in it changes. */
+  retireAppFolder(id: string): Promise<DriveFile>
+
+  /** File IDs to create files with, so that a creation can be repeated safely. */
+  generateIds(count: number): Promise<string[]>
 
   // --- Note files: always scoped to a folder ID ---
   /** Every file directly in those folders, trashed ones included (needed to see remote deletions). */
   listFolderFiles(folderIds: readonly string[]): Promise<DriveFile[]>
   /** The file of a note in the folder, if one exists (any trashed state). */
   findNoteFile(folderId: string, noteId: string): Promise<DriveFile | null>
-  createNoteFile(folderId: string, note: { noteId: string; name: string; content: string; mimeType?: string }): Promise<DriveFile>
+  /**
+   * `id`: one from `generateIds`. Sending again with the same one never makes a second file: Drive
+   * answers 409 if it exists (in the trash too), and 400 if it was deleted forever.
+   */
+  createNoteFile(folderId: string, note: { noteId: string; name: string; content: string; mimeType?: string; id?: string }): Promise<DriveFile>
   updateNoteFile(fileId: string, changes: NoteFileChanges): Promise<DriveFile>
   downloadContent(fileId: string): Promise<string>
   /** Moves a file between two DrivePad folders (duplicate-folder cleanup). */
@@ -148,6 +169,10 @@ export function isSubfolder(file: DriveFile): boolean {
 
 export function isReleased(file: DriveFile): boolean {
   return file.mimeType === FOLDER_MIME_TYPE && file.appProperties?.[RELEASED_MARKER.key] === RELEASED_MARKER.value
+}
+
+export function isAssetsFolder(file: DriveFile): boolean {
+  return file.mimeType === FOLDER_MIME_TYPE && file.appProperties?.[ASSETS_FOLDER_MARKER.key] === ASSETS_FOLDER_MARKER.value
 }
 
 export const appFolderQuery = () =>
@@ -246,6 +271,12 @@ export function createDriveClient({ getAccessToken, onTokenRejected, fetch: fetc
     return files
   }
 
+  const mark = (id: string, { key, value }: { key: string; value: string }) =>
+    request<DriveFile>(`/files/${assertDriveId(id)}?fields=${FILE_FIELDS}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ appProperties: { [key]: value } }),
+    })
+
   return {
     async getUser() {
       const params = new URLSearchParams({ fields: 'user(permissionId,emailAddress,displayName,photoLink)' })
@@ -279,12 +310,9 @@ export function createDriveClient({ getAccessToken, onTokenRejected, fetch: fetc
       return list(childrenQuery(folderId))
     },
 
-    async releaseFolder(id) {
-      return request<DriveFile>(`/files/${assertDriveId(id)}?fields=${FILE_FIELDS}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ appProperties: { [RELEASED_MARKER.key]: RELEASED_MARKER.value } }),
-      })
-    },
+    releaseFolder: async (id) => mark(id, RELEASED_MARKER),
+
+    retireAppFolder: async (id) => mark(id, REPLACED_MARKER),
 
     async listFolderFiles(folderIds) {
       // By ID: a file moved between two requests is listed in both places, and must not look like two files.
@@ -301,9 +329,16 @@ export function createDriveClient({ getAccessToken, onTokenRejected, fetch: fetc
       return files.find((f) => !f.trashed) ?? files[0] ?? null
     },
 
-    createNoteFile(folderId, { noteId, name, content, mimeType = NOTE_MIME_TYPE }) {
+    async generateIds(count) {
+      const { ids } = await request<{ ids?: string[] }>(`/files/generateIds?count=${count}&space=drive`)
+      if (!ids?.length) throw new DriveApiError('server', 0, 'O Google Drive não gerou um ID de arquivo')
+      return ids
+    },
+
+    createNoteFile(folderId, { noteId, name, content, mimeType = NOTE_MIME_TYPE, id }) {
       const { body, contentType } = multipart(
         {
+          ...(id ? { id: assertDriveId(id) } : {}),
           name,
           mimeType,
           parents: [assertDriveId(folderId)],

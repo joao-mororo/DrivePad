@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import type { EditorViewProps } from '@/components/editor/SourceEditor'
 import { FormatToolbar } from '@/components/editor/FormatToolbar'
 import { LinkDialog } from '@/components/editor/LinkDialog'
-import { activeFormats, applyLink, linkTarget, type ActiveFormats, type LinkTarget } from '@/editor/visual/format'
+import { activeFormats, applyLink, isAssetImage, linkTarget, type ActiveFormats, type LinkTarget } from '@/editor/visual/format'
 import { createVisualSurface, type VisualOptions, type VisualSurface } from '@/editor/visual/visualSurface'
 import './visual-editor.css'
 
@@ -62,7 +62,10 @@ export default function VisualEditor({ label, placeholder, readOnly, wordWrap, f
             formats={formats}
             disabled={readOnly}
             bar={toolbarSlot.parentElement}
-            onLink={() => surface && setLink(linkTarget(surface.view.state))}
+            onLink={() => {
+              const target = surface && linkTarget(surface.view.state)
+              if (target && !isAssetImage(target)) setLink(target)
+            }}
           />,
           toolbarSlot,
         )}

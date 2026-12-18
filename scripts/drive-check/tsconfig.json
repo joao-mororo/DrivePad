@@ -1,0 +1,1 @@
+{ "extends": "../../tsconfig.app.json", "compilerOptions": { "tsBuildInfoFile": "../../node_modules/.drive-check/tsbuildinfo", "paths": { "@/*": ["../../src/*"] }, "types": ["vite/client", "node"] }, "include": [".", "../../src/**/*.d.ts"] }

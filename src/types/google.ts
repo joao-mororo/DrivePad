@@ -9,6 +9,13 @@ export interface DriveAccount {
   folderId: string | null
   /** When the folder was last confirmed to exist and be usable (epoch ms). */
   folderCheckedAt: number | null
+  /**
+   * The folder used before `folderId`, gone from Drive, while sync has not dealt with it yet.
+   * Kept here because whoever notices the loss (the connection, another tab) may not be who deals with it.
+   */
+  lostFolderId?: string | null
+  /** When `folderId` was created, while Drive has not shown it yet. Not finding it then does not mean it was lost. */
+  folderUnseenSince?: number
   /** True for the account currently connected on this device (at most one). */
   connected: boolean
   connectedAt: number

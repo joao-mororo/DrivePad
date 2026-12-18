@@ -67,6 +67,16 @@ export function createConflictResolver(database: DrivePadDatabase, now: () => nu
     if (item?.id !== undefined && item.status !== 'processing') await database.syncQueue.delete(item.id)
   }
 
+  /**
+   * Drive's version was chosen, so there is nothing to send. Unless the file is no longer there
+   * (the DrivePad folder was lost while the conflict waited): then it is sent to the new folder.
+   */
+  async function settleWithRemote(note: Note, localVersion: number) {
+    if (note.driveFileId !== null) return dropQueueItem(note.id)
+    await database.notes.update(note.id, { localVersion, syncedVersion: 0, syncStatus: 'pending' })
+    await enqueue(database, note.id, 'upsert', now())
+  }
+
   /** Returns the ID of the extra note created by `keep-both`, if any. */
   async function resolve(noteId: string, choice: ConflictChoice): Promise<string | null> {
     return rw(async () => {
@@ -89,7 +99,7 @@ export function createConflictResolver(database: DrivePadDatabase, now: () => nu
             syncedVersion: localVersion,
             syncStatus: 'synced',
           })
-          await dropQueueItem(noteId)
+          await settleWithRemote(note, localVersion)
           return null
         }
         // keep-local, merge, keep-both: the local side is uploaded over the remote base.
@@ -182,7 +192,7 @@ export function createConflictResolver(database: DrivePadDatabase, now: () => nu
           syncedVersion: localVersion,
           syncStatus: 'synced',
         })
-        await dropQueueItem(noteId)
+        await settleWithRemote(note, localVersion)
       }
       return null
     })

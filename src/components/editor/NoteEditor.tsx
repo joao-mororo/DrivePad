@@ -3,6 +3,7 @@ import { toast } from 'sonner'
 import { TriangleAlert } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useWorkspace } from '@/app/providers/WorkspaceProvider'
+import { AssetStrip } from '@/components/editor/AssetStrip'
 import { FindBar } from '@/components/editor/FindBar'
 import { SourceEditor } from '@/components/editor/SourceEditor'
 import type { VisualEditorProps } from '@/components/editor/VisualEditor'
@@ -12,8 +13,11 @@ import { formatOf } from '@/features/notes/noteRules'
 import { useSettings } from '@/features/settings/useSettings'
 import { useEditorSession } from '@/hooks/useEditorSession'
 
-/** Loads the visual editor the first time it is needed (from the app's own cache when offline). Null until it is ready. */
-function useVisualEditor(enabled: boolean): ComponentType<VisualEditorProps> | null {
+/**
+ * Loads the visual editor the first time it is needed (from the app's own cache when offline).
+ * `VisualEditor` is null until it is ready. `failed`: it will not be, until the page is reloaded.
+ */
+function useVisualEditor(enabled: boolean): { VisualEditor: ComponentType<VisualEditorProps> | null; failed: boolean } {
   const [component, setComponent] = useState<ComponentType<VisualEditorProps> | null>(null)
   const [failed, setFailed] = useState(false)
   useEffect(() => {
@@ -34,7 +38,7 @@ function useVisualEditor(enabled: boolean): ComponentType<VisualEditorProps> | n
       active = false
     }
   }, [enabled, component, failed])
-  return component
+  return { VisualEditor: component, failed }
 }
 
 export function NoteEditor() {
@@ -67,8 +71,10 @@ export function NoteEditor() {
     const visual = markdown && editorMode === 'visual'
     if (shown.markdown !== markdown || shown.visual !== visual) setShown({ markdown, visual })
   }
-  const VisualEditor = useVisualEditor(loaded && editorMode === 'visual')
+  const { VisualEditor, failed } = useVisualEditor(loaded && editorMode === 'visual')
   const visual = shown.visual && VisualEditor !== null
+  // Only while there is something to wait for: without the visual editor, the source is what there is to work with.
+  const loadingVisual = !loaded || (shown.visual && !failed)
 
   const { handle } = useEditorSession({
     note: activeNote,
@@ -169,8 +175,9 @@ export function NoteEditor() {
         // oxlint-disable-next-line react/static-components
         <VisualEditor {...editorProps} toolbarSlot={toolbarSlot} />
       ) : (
-        <SourceEditor {...editorProps} markdown={shown.markdown} autoFocus={!isMobile} loadingVisual={shown.visual || !loaded} />
+        <SourceEditor {...editorProps} markdown={shown.markdown} autoFocus={!isMobile} loadingVisual={loadingVisual} />
       )}
+      {surface?.kind === 'source' && shown.markdown && !loadingVisual && <AssetStrip key={activeNote?.id} surface={surface} note={activeNote} />}
 
       {showStatusBar && <StatusBar caret={caret} fontSize={fontSize} wordWrap={wordWrap} />}
     </section>

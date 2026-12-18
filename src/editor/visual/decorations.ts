@@ -1,6 +1,8 @@
 import { syntaxTree } from '@codemirror/language'
 import { EditorState, RangeSet, StateEffect, StateField, type Extension, type Range, type Text } from '@codemirror/state'
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view'
+import { parseAssetAddress } from '@/features/assets/assetReferences'
+import { AssetImageWidget, editorWidth } from './assetWidget'
 import { pendingField } from './pending'
 import { scanToDraw, structureField, type InlineKind, type LineInfo, type Scan, type Span } from './scan'
 import { BulletWidget, EmptyCellWidget, ImageWidget, RuleWidget, TaskWidget } from './widgets'
@@ -39,6 +41,11 @@ function lineDecoration(info: LineInfo) {
 }
 
 const BULLETS = ['•', '◦', '▪']
+
+function imageWidget(url: string, alt: string) {
+  const asset = parseAssetAddress(url)
+  return asset ? new AssetImageWidget(asset, alt) : new ImageWidget(url, alt)
+}
 
 interface Built {
   main: DecorationSet
@@ -112,7 +119,7 @@ export function buildDecorations(result: Scan, doc: Text): Built {
   for (const atom of result.atoms) {
     inline.push(atom)
     if (atom.type === 'escape') main.push(hide.range(atom.from, atom.to))
-    else main.push(Decoration.replace({ widget: atom.type === 'rule' ? new RuleWidget() : new ImageWidget(atom.url, atom.alt) }).range(atom.from, atom.to))
+    else main.push(Decoration.replace({ widget: atom.type === 'rule' ? new RuleWidget() : imageWidget(atom.url, atom.alt) }).range(atom.from, atom.to))
   }
   for (const link of result.bareLinks) main.push(linkMark(link.url).range(link.from, link.to))
   for (const r of result.raw) if (r.to > r.from) main.push(rawMark.range(r.from, r.to))
@@ -190,4 +197,4 @@ const findMatch = StateField.define<DecorationSet>({
   provide: (field) => EditorView.decorations.from(field),
 })
 
-export const markdownDecorations: Extension = [structureField, pendingField, hiddenLines, visibleDecorations, findMatch]
+export const markdownDecorations: Extension = [structureField, pendingField, hiddenLines, visibleDecorations, findMatch, editorWidth]

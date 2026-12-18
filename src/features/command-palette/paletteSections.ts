@@ -1,5 +1,5 @@
 import { folderIdOf, folderPath, notePath, withDepth } from '@/features/folders/folderRules'
-import { normalize } from '@/features/notes/searchNotes'
+import { normalize, searchableContent } from '@/features/notes/searchNotes'
 import type { Folder } from '@/types/folder'
 import type { Note } from '@/types/note'
 import type { MoveDestination } from '@/features/folders/moveDestinations'
@@ -75,13 +75,13 @@ const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
  * only if the note changes: typing in the palette just looks for text in it.
  */
 export function createPaletteSearch() {
-  const cache = new Map<string, { source: string; text: string }>()
+  const cache = new Map<string, { source: string; format: Note['format']; text: string }>()
 
   function contentOf(note: Note): string {
     const cached = cache.get(note.id)
-    if (cached?.source === note.content) return cached.text
-    const text = normalize(note.content)
-    cache.set(note.id, { source: note.content, text })
+    if (cached?.source === note.content && cached.format === note.format) return cached.text
+    const text = normalize(searchableContent(note))
+    cache.set(note.id, { source: note.content, format: note.format, text })
     return text
   }
 
@@ -127,7 +127,7 @@ export function createPaletteSearch() {
     const others = data.notes.filter((n) => !listed.has(n)).slice(0, mode === 'notes' ? ONLY_KIND_MAX : NOTES_SHOWN)
     return [
       { title: 'Recentes', items: recent.map((n) => noteItem(n, data, null, true)) },
-      { title: 'Anotações', items: others.map((n) => noteItem(n, data, oneLine(n.content.slice(0, SNIPPET_LENGTH * 2)).slice(0, SNIPPET_LENGTH) || null)) },
+      { title: 'Anotações', items: others.map((n) => noteItem(n, data, oneLine(searchableContent(n).slice(0, SNIPPET_LENGTH * 2)).slice(0, SNIPPET_LENGTH) || null)) },
       ...(mode === 'all' ? initialCommands(data, false) : []),
     ]
   }
@@ -154,7 +154,7 @@ export function createPaletteSearch() {
     /** Only when the content is why it was found: what is already in the name or folder needs no explanation. */
     const pieceOf = (note: Note) => {
       const { name, folder, content } = fieldsOf(note)
-      return snippetOf(note, content(), terms, new Set(terms.filter((t) => !name.includes(t) && !folder.includes(t) && content().includes(t))))
+      return snippetOf({ ...note, content: searchableContent(note) }, content(), terms, new Set(terms.filter((t) => !name.includes(t) && !folder.includes(t) && content().includes(t))))
     }
 
     const folders = ranked(wanted('folders', [...data.folders.values()]), (folder) => {

@@ -1,13 +1,16 @@
 import type { DrivePadDatabase } from '@/database/db'
 import { formatOf, identifyFile, recognizeMarkdown } from '@/features/notes/noteRules'
+import { keepsAllText } from '@/features/notes/textLoss'
 import { enqueue } from '@/services/storage/syncQueueRepository'
 import type { DriveFile } from '@/types/google'
-import type { NoteConflict, NoteFormat, NoteRevision, SyncQueueItem } from '@/types/note'
+import type { Note, NoteConflict, NoteFormat, NoteRevision, SyncQueueItem, UnconfirmedUpload } from '@/types/note'
 import { md5 } from '@/utils/md5'
 import { createFolderStore } from './folderStore'
 
 export const BACKOFF_BASE_MS = 5_000
 export const BACKOFF_MAX_MS = 60 * 60_000
+/** More than these in doubt for one note does not happen in practice: each needs a request cut off halfway. */
+const MAX_UNCONFIRMED = 50
 
 /** Exponential backoff with ±20% jitter, capped at one hour. */
 export function backoffDelay(attempts: number, random: () => number = Math.random): number {
@@ -23,6 +26,9 @@ export interface SentSnapshot {
   folderId: string | null
 }
 
+/** With a new base, nothing sent before it is in doubt any more. */
+const SETTLED = { reservedDriveId: undefined, unconfirmed: undefined, unseen: undefined }
+
 /** Base fields describing a remote file at sync time (docs/ARCHITECTURE.md §8.2). */
 function remoteBase(remote: DriveFile) {
   return {
@@ -31,6 +37,7 @@ function remoteBase(remote: DriveFile) {
     remoteName: remote.name,
     remoteVersion: remote.version ?? null,
     remoteModifiedTime: remote.modifiedTime ?? null,
+    ...SETTLED,
   }
 }
 
@@ -53,8 +60,28 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
     await database.noteRevisions.add({ ...revision, createdAt: now() })
   }
 
+  /**
+   * Before another text takes the place of the one this device sent: whoever wrote it may not have seen
+   * this one (Drive has no conditional write), and there is no way to know. Kept unless nothing would be lost.
+   */
+  async function keepOverwritten(note: Note, next: string) {
+    if (note.content === next || note.sentMd5 !== md5(note.content) || keepsAllText(note.content, next)) return
+    const copies = await database.noteRevisions.where('noteId').equals(note.id).toArray()
+    if (copies.some((r) => r.content === note.content)) return
+    await addRevision({
+      noteId: note.id,
+      accountId: note.accountId,
+      title: note.title,
+      content: note.content,
+      format: formatOf(note),
+      source: 'local',
+      reason: 'overwritten',
+    })
+  }
+
   return {
     folders,
+    now,
 
     getNote: (id: string) => database.notes.get(id),
 
@@ -172,23 +199,104 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
     // ---------------- Notes ----------------
 
     /**
+     * Recorded *before* a text is sent: if the answer is lost, this is what tells this device's own
+     * upload from someone else's. Returns how to take it back, for when Drive refused the request.
+     */
+    async recordSending(noteId: string, upload: Omit<UnconfirmedUpload, 'at'>, reservedDriveId?: string): Promise<() => Promise<void>> {
+      const sending: UnconfirmedUpload = { ...upload, at: now() }
+      await database.notes
+        .where('id')
+        .equals(noteId)
+        .modify((note) => {
+          note.unconfirmed = [...(note.unconfirmed ?? []), sending].slice(-MAX_UNCONFIRMED)
+          if (reservedDriveId) note.reservedDriveId = reservedDriveId
+        })
+      return async () => {
+        await database.notes
+          .where('id')
+          .equals(noteId)
+          .modify((note) => {
+            note.unconfirmed = note.unconfirmed?.filter((u) => u.at !== sending.at)
+          })
+      }
+    },
+
+    /** Drive does not take this ID (its file was deleted forever): the next attempt uses another. */
+    async dropReservation(noteId: string): Promise<void> {
+      await database.notes.update(noteId, { reservedDriveId: undefined })
+    },
+
+    /**
+     * An earlier upload did arrive: it becomes the base, as if its answer had not been lost. What was
+     * changed since, here or in Drive, is then compared as usual. `upload` null: the file is this
+     * note's, but there is no telling which text it was created with. Returns the note as it is now.
+     */
+    async confirmEarlierUpload(noteId: string, remote: DriveFile, upload: UnconfirmedUpload | null, location: string | null | undefined): Promise<Note | undefined> {
+      return rw(async () => {
+        const note = await database.notes.get(noteId)
+        if (!note) return undefined
+        const unchanged = upload !== null && upload.md5 === remote.md5Checksum && upload.name === remote.name && upload.folderId === location && !remote.trashed
+        const syncedVersion = Math.max(note.syncedVersion, upload?.localVersion ?? 0)
+        await database.notes.update(noteId, {
+          driveFileId: remote.id,
+          remoteMd5: upload?.md5 ?? null,
+          remoteName: upload?.name ?? null,
+          remoteVersion: unchanged ? (remote.version ?? null) : null,
+          remoteModifiedTime: unchanged ? (remote.modifiedTime ?? null) : null,
+          syncedContentHash: upload?.md5 ?? null,
+          syncedTitle: upload?.title ?? null,
+          syncedFolderId: upload ? upload.folderId : (location ?? null),
+          syncedVersion,
+          syncStatus: note.localVersion <= syncedVersion ? 'synced' : 'pending',
+          ...SETTLED,
+          ...(upload ? { sentMd5: upload.md5 } : {}),
+        })
+        return database.notes.get(noteId)
+      })
+    },
+
+    /**
      * Upload confirmed: the sent snapshot becomes the new base. `location` is
      * the folder the file is in now: if it is not the one sent, it was moved in
-     * Drive meanwhile and the next pull deals with it.
+     * Drive meanwhile and the next pull deals with it. `created`: the file is new, and
+     * counts as not seen (keeping its reservation and what was sent) until `fileSeen`.
      */
-    async recordUploaded(noteId: string, sent: SentSnapshot, remote: DriveFile, location: string | null | undefined): Promise<void> {
+    async recordUploaded(noteId: string, sent: SentSnapshot, remote: DriveFile, location: string | null | undefined, created = false): Promise<void> {
       await rw(async () => {
         const note = await database.notes.get(noteId)
         if (!note) return
         await database.notes.update(noteId, {
           ...remoteBase(remote),
+          ...(created ? { reservedDriveId: note.reservedDriveId, unconfirmed: note.unconfirmed, unseen: { since: now(), checks: 0, nextCheckAt: 0 } } : {}),
           syncedContentHash: md5(sent.content),
+          sentMd5: md5(sent.content),
           syncedTitle: sent.title,
           ...(location === sent.folderId ? { syncedFolderId: location } : {}),
           syncedVersion: Math.max(note.syncedVersion, sent.localVersion),
           syncStatus: note.syncStatus === 'conflict' ? 'conflict' : note.localVersion <= sent.localVersion ? 'synced' : 'pending',
         })
       })
+    },
+
+    /** Drive showed the new file: from now on, not finding it means that it is gone. */
+    async fileSeen(noteId: string): Promise<Note | undefined> {
+      await database.notes.update(noteId, SETTLED)
+      return database.notes.get(noteId)
+    },
+
+    /** Still not shown. Returns when to look again: each time later, as after a failure. */
+    async fileNotSeen(noteId: string): Promise<number> {
+      let nextCheckAt = now()
+      await database.notes
+        .where('id')
+        .equals(noteId)
+        .modify((note) => {
+          if (!note.unseen) return
+          const checks = note.unseen.checks + 1
+          nextCheckAt += backoffDelay(checks, random)
+          note.unseen = { ...note.unseen, checks, nextCheckAt }
+        })
+      return nextCheckAt
     },
 
     /** Remote deletion confirmed (trashed, or already gone). The tombstone stays. */
@@ -253,6 +361,7 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
       return rw(async () => {
         const note = await database.notes.get(noteId)
         if (!note || note.localVersion !== expectedVersion) return false
+        await keepOverwritten(note, next.content)
         const localVersion = note.localVersion + 1
         await database.notes.update(noteId, {
           title: next.title,
@@ -291,6 +400,7 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
       return rw(async () => {
         const note = await database.notes.get(noteId)
         if (!note || note.localVersion !== expectedVersion) return false
+        await keepOverwritten(note, next.content)
         const changed = next.content !== note.content || next.title !== note.title
         await database.notes.update(noteId, {
           title: next.title,
@@ -350,6 +460,24 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
       })
     },
 
+    /** The note has a file in Drive, found by its ID, that this device had no record of. */
+    async adoptFile(noteId: string, driveFileId: string): Promise<void> {
+      await rw(async () => {
+        const note = await database.notes.get(noteId)
+        if (note?.driveFileId === null) await database.notes.update(noteId, { driveFileId })
+      })
+    },
+
+    /** A text in Drive that is about to be replaced by what the user chose to keep. */
+    async keepRemoteCopy(noteId: string, remote: DriveFile, content: string, reason: NoteRevision['reason'] = 'conflict-resolved'): Promise<void> {
+      await rw(async () => {
+        const note = await database.notes.get(noteId)
+        if (!note) return
+        const { title, format } = identifyFile(remote, note)
+        await addRevision({ noteId, accountId: note.accountId, title, content, format, source: 'remote', reason })
+      })
+    },
+
     /** Concurrent change: keep both versions (note.conflict + recovery copies). */
     async raiseConflict(
       noteId: string,
@@ -379,7 +507,7 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
             reason: 'conflict-detected',
           })
         }
-        await database.notes.update(noteId, { conflict: { ...conflict, detectedAt: now() }, syncStatus: 'conflict' })
+        await database.notes.update(noteId, { conflict: { ...conflict, detectedAt: now() }, syncStatus: 'conflict', ...SETTLED })
         return true
       })
     },
@@ -387,16 +515,21 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
     /**
      * The account's folder is gone (deleted by the user). Nothing is deleted
      * locally: live notes are re-uploaded to the new folder, and tombstones
-     * have nothing left to delete.
+     * have nothing left to delete. `remoteMd5` stays: it tells whether a file
+     * already in the new folder is what this device knew (see `pushUpsert`).
+     * The loss is marked as dealt with in the same transaction.
      */
     async relinkAfterFolderLoss(accountId: string): Promise<void> {
-      await rw(async () => {
+      await database.transaction('rw', [...tables, database.driveAccounts], async () => {
         const timestamp = now()
+        await database.driveAccounts.update(accountId, { lostFolderId: null })
         await folders.forgetRemote(accountId)
         for (const note of await database.notes.where('accountId').equals(accountId).toArray()) {
           const reset = {
             driveFileId: null,
-            remoteMd5: null,
+            // That file went with the folder. The texts in doubt stay: another device may bring them to the new one.
+            reservedDriveId: undefined,
+            unseen: undefined,
             remoteName: null,
             remoteVersion: null,
             remoteModifiedTime: null,
@@ -405,7 +538,11 @@ export function createSyncStore(database: DrivePadDatabase, now: () => number = 
             syncedFolderId: null,
           }
           if (note.deletedAt !== null) {
-            await database.notes.update(note.id, { ...reset, syncedVersion: note.localVersion, syncStatus: 'synced' })
+            await database.notes.update(note.id, {
+              ...reset,
+              // Deleted here and changed in Drive: still for the user to decide.
+              ...(note.syncStatus === 'conflict' ? {} : { syncedVersion: note.localVersion, syncStatus: 'synced' }),
+            })
             await dropQueueItem(note.id, false)
           } else {
             await database.notes.update(note.id, {

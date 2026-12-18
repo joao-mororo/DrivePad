@@ -74,3 +74,26 @@ describe('Markdown', () => {
     expect(performance.now() - start).toBeLessThan(1000)
   })
 })
+
+describe('images kept by DrivePad', () => {
+  const ID = '0f8fad5b-d9cb-469f-a165-70867728950e'
+  const image = `![Planta da **casa**](drivepad-asset:${ID}#w=400)`
+
+  it('only the description is searched and shown', () => {
+    expect(snippet('planta', `Veja ${image} aqui`)).toBe('Veja Planta da casa aqui')
+    for (const query of [ID, 'd9cb', 'w=400', 'drivepad-asset']) expect(snippet(query, `Veja ${image} aqui`)).toBeUndefined()
+  })
+  it('what comes after one is shown in the right place', () => {
+    expect(snippet('orcamento', `${image} `.repeat(40) + 'O Orçamento final.')).toMatch(/O Orçamento final\.$/)
+    expect(snippet('casa', `${FILLER.repeat(80)}${image}`)).toMatch(/Planta da casa$/)
+  })
+  it('in a plain-text note it is just text', () => {
+    expect(snippet('d9cb', image, { format: 'text' })).toContain('d9cb')
+  })
+  it('a note that becomes Markdown is searched as such from then on', () => {
+    const search = createPaletteSearch()
+    const found = (format: NoteFormat) =>
+      search.sections('@d9cb', { notes: [{ id: 'n', title: 'N', content: image, folderId: null, format } as Note], folders, commands: [], recentIds: [], recentCommandIds: [], activeNote: null, previousNote: null, nameOf: (n) => n.title }).length
+    expect([found('text'), found('markdown')]).toEqual([1, 0])
+  })
+})

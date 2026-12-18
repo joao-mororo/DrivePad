@@ -2,6 +2,7 @@ import { CommandPalette } from '@/components/command-palette/CommandPalette'
 import { NoteEditor } from '@/components/editor/NoteEditor'
 import { FolderDialogs } from '@/components/folders/FolderDialogs'
 import { MoveDialog } from '@/components/folders/MoveDialog'
+import { DatabaseNotice } from '@/components/layout/DatabaseNotice'
 import { Sidebar } from '@/components/layout/Sidebar'
 import { TopBar } from '@/components/layout/TopBar'
 import { QuickOpenDialog } from '@/components/notes/QuickOpenDialog'
@@ -37,6 +38,7 @@ export function AppLayout() {
       <RevisionsDialog />
       <LinkNotesDialog />
       <InstallDialog />
+      <DatabaseNotice />
       <AppUpdatePrompt />
       <GoogleSessionPrompt />
     </div>

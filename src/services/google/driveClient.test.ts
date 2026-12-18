@@ -134,6 +134,17 @@ describe('note files', () => {
     expect(body).toContain('pão\nleite ✓')
   })
 
+  it('creates with an ID asked for beforehand, so that repeating it cannot make a second file', async () => {
+    const { client, fetchMock, url } = setup(json({ ids: ['reservedId0001', 'reservedId0002'] }), json({ id: 'reservedId0001' }), json({ error: { code: 409, message: 'in use' } }, 409))
+    const [id] = await client.generateIds(2)
+    expect(url().pathname).toBe('/drive/v3/files/generateIds')
+    expect(url().searchParams.get('count')).toBe('2')
+    const note = { noteId, name: 'Compras.txt', content: 'pão', id }
+    await client.createNoteFile('folderABC123xyz', note)
+    expect(await (fetchMock.mock.calls[1][1]!.body as Blob).text()).toContain('"id":"reservedId0001"')
+    await expect(client.createNoteFile('folderABC123xyz', note)).rejects.toMatchObject({ status: 409, retryable: false })
+  })
+
   it('sends Markdown as text/markdown, with the source exactly as it is, when creating and when updating', async () => {
     const content = '# Título\r\n\r\n- [ ] <b>pão</b> \\*\r\n'
     const create = setup(json({ id: 'newFile1234567' }))

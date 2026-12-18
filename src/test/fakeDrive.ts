@@ -9,6 +9,7 @@ import {
   NOTE_ID_KEY,
   NOTE_MIME_TYPE,
   RELEASED_MARKER,
+  REPLACED_MARKER,
   SUBFOLDER_MARKER,
 } from '@/services/google/driveClient'
 import { AuthRequiredError, DriveApiError } from '@/services/google/driveErrors'
@@ -40,11 +41,18 @@ export class FakeDrive {
   readonly users = new Map<string, DriveUser>()
   readonly files = new Map<string, StoredFile>()
   readonly calls: { userId: string; method: Method; args: unknown[] }[] = []
-  private failures: { method: Method; error: Error; afterApply: boolean }[] = []
+  private failures: { method: Method; error: Error; afterApply: boolean | 'late' }[] = []
+  private late: (() => void)[] = []
   /** Runs while a request is "in flight", before Drive applies it (to simulate concurrent local edits). */
   onCall: ((method: Method) => void | Promise<void>) | null = null
   /** Files that searches and listings do not show yet (Drive's index lags behind; reading by ID never does). */
   readonly lagging = new Set<string>()
+  /** Files that nothing shows yet, not even reading them by ID: right after a lost answer, a 404 proves nothing. */
+  readonly unseen = new Set<string>()
+  /** Every note file or folder created from now on starts as unseen, although its creation is confirmed. */
+  hideNew = false
+  private readonly reserved = new Set<string>()
+  private readonly deletedForever = new Set<string>()
   private clock = Date.UTC(2026, 0, 1)
   private seq = 0
 
@@ -70,9 +78,25 @@ export class FakeDrive {
   /**
    * Makes the next call of `method` fail. With `afterApply`, the change is
    * applied in Drive but the response is lost (crash/timeout after success).
+   * With `late`, Drive applies it only when `applyLate` is called: the device gave up, the request did not.
    */
-  failNext(method: Method, error: Error, { afterApply = false } = {}) {
+  failNext(method: Method, error: Error, { afterApply = false }: { afterApply?: boolean | 'late' } = {}) {
     this.failures.push({ method, error, afterApply })
+  }
+
+  /** Applies what was left on its way. Nobody gets the answers, refusals included: they are returned here. */
+  applyLate(): unknown[] {
+    return this.late.splice(0).map((apply) => {
+      try {
+        return apply()
+      } catch (error) {
+        return error
+      }
+    })
+  }
+
+  clearFailures() {
+    this.failures = []
   }
 
   appFolders(ownerId: string, { includeTrashed = false } = {}): StoredFile[] {
@@ -138,6 +162,7 @@ export class FakeDrive {
   /** Permanently deletes (emptied trash). */
   userDeleteForever(fileId: string) {
     this.files.delete(fileId)
+    this.deletedForever.add(fileId)
   }
 
   userMove(fileId: string, newParent: string) {
@@ -159,19 +184,24 @@ export class FakeDrive {
       const index = this.failures.findIndex((f) => f.method === method)
       if (index !== -1) {
         const failure = this.failures.splice(index, 1)[0]
-        if (failure.afterApply) fn(user)
+        if (failure.afterApply === 'late') this.late.push(() => fn(user))
+        else if (failure.afterApply) fn(user)
         throw failure.error
       }
       return fn(user)
     }
     const visible = (user: DriveUser, id: string) => {
       const file = this.files.get(id)
-      return file && file.ownerId === user.permissionId && file.createdByApp ? file : undefined
+      return file && file.ownerId === user.permissionId && file.createdByApp && !this.unseen.has(id) ? file : undefined
     }
     const mustSee = (user: DriveUser, id: string) => {
       const file = visible(user, id)
       if (!file) throw new DriveApiError('not-found', 404, `File not found: ${id}`)
       return file
+    }
+    /** A place to create in: known by its ID, even if it is not shown yet. */
+    const mustHave = (user: DriveUser, id: string) => {
+      if (!this.unseen.has(id) || this.files.get(id)?.ownerId !== user.permissionId) mustSee(user, id)
     }
     const listed = (user: DriveUser, f: StoredFile) => visible(user, f.id) !== undefined && !this.lagging.has(f.id)
     const publicView = (file: StoredFile): DriveFile => {
@@ -188,7 +218,7 @@ export class FakeDrive {
 
     return {
       getUser: () => call('getUser', [], (user) => ({ ...user })),
-      findAppFolders: () => call('findAppFolders', [], (user) => this.appFolders(user.permissionId).map(publicView)),
+      findAppFolders: () => call('findAppFolders', [], (user) => this.appFolders(user.permissionId).filter((f) => listed(user, f)).map(publicView)),
       createAppFolder: () =>
         call('createAppFolder', [], (user) =>
           publicView(
@@ -219,6 +249,12 @@ export class FakeDrive {
           file.appProperties = { ...file.appProperties, [RELEASED_MARKER.key]: RELEASED_MARKER.value }
           return publicView(file)
         }),
+      retireAppFolder: (id) =>
+        call('retireAppFolder', [id], (user) => {
+          const file = this.mutate(mustSee(user, id), {})
+          file.appProperties = { ...file.appProperties, [REPLACED_MARKER.key]: REPLACED_MARKER.value }
+          return publicView(file)
+        }),
       listFolderFiles: (folderIds) =>
         call('listFolderFiles', [folderIds], (user) =>
           [...this.files.values()].filter((f) => listed(user, f) && f.parents.some((p) => folderIds.includes(p))).map(publicView),
@@ -231,11 +267,22 @@ export class FakeDrive {
           const file = matches.find((f) => !this.isTrashed(f)) ?? matches[0]
           return file ? publicView(file) : null
         }),
-      createNoteFile: (folderId, { noteId, name, content, mimeType = NOTE_MIME_TYPE }) =>
+      generateIds: (count) =>
+        call('generateIds', [count], () =>
+          Array.from({ length: count }, () => {
+            const id = `reserved${String(++this.seq).padStart(6, '0')}`
+            this.reserved.add(id)
+            return id
+          }),
+        ),
+      createNoteFile: (folderId, { noteId, name, content, mimeType = NOTE_MIME_TYPE, id }) =>
         call('createNoteFile', [folderId, noteId, name], (user) => {
-          mustSee(user, folderId)
+          mustHave(user, folderId)
+          if (id && this.files.has(id)) throw new DriveApiError('unknown', 409, 'A file already exists with the provided ID.', 'fileIdInUse')
+          if (id && (!this.reserved.has(id) || this.deletedForever.has(id))) throw new DriveApiError('unknown', 400, 'The provided file ID is not usable.', 'fileIdNotUsable')
           return publicView(
             this.store({
+              ...(id ? { id } : {}),
               name,
               mimeType,
               parents: [folderId],
@@ -262,7 +309,7 @@ export class FakeDrive {
         ),
       createSubfolder: (parentId, { folderId, name }) =>
         call('createSubfolder', [parentId, folderId, name], (user) => {
-          mustSee(user, parentId)
+          mustHave(user, parentId)
           return publicView(
             this.store({
               name,
@@ -318,6 +365,7 @@ export class FakeDrive {
       ...(input.content !== undefined ? { md5Checksum: md5(input.content) } : {}),
     }
     this.files.set(file.id, file)
+    if (this.hideNew && file.createdByApp) this.unseen.add(file.id)
     return file
   }
 }

@@ -1,6 +1,6 @@
 import { StateField, type EditorState, type Extension } from '@codemirror/state'
 import { showTooltip, type Tooltip } from '@codemirror/view'
-import { linkTarget, type LinkTarget } from './format'
+import { isAssetImage, linkTarget, type LinkTarget } from './format'
 import { openLink, safeLink } from './links'
 
 /** With the caret on a link, shows where it goes: the address is hidden in the text, and phones have no Ctrl+click. */
@@ -17,7 +17,7 @@ export function linkTooltip(onEdit: (target: LinkTarget) => void): Extension {
     const { main } = state.selection
     if (!main.empty) return null
     const target = linkTarget(state)
-    if (!target.existing) return null
+    if (!target.existing || isAssetImage(target)) return null
     return {
       pos: target.from,
       create(view) {
