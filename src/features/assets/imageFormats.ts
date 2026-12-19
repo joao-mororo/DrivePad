@@ -10,6 +10,10 @@ export interface ImageStructure {
   /** As shown, i.e. after the rotation recorded by the camera. */
   width: number
   height: number
+  /** More than one frame (GIF), or the format's animation marks (APNG, animated WebP): never redrawn on a canvas. */
+  animated: boolean
+  /** EXIF orientation of a JPEG, 1 to 8 (1: as stored). 1 for the other formats. */
+  orientation: number
 }
 
 /** The bytes are not a complete file of the format they begin as. */
@@ -72,12 +76,14 @@ export function detectFormat(data: Uint8Array): ImageMime | null {
 export function readStructure(data: Uint8Array, mime: ImageMime): ImageStructure {
   const size = READERS[mime](new Bytes(data))
   if (size.width < 1 || size.height < 1) malformed('no dimensions')
-  return { mime, width: size.width, height: size.height }
+  return { mime, width: size.width, height: size.height, animated: size.animated ?? false, orientation: size.orientation ?? 1 }
 }
 
 interface Size {
   width: number
   height: number
+  animated?: boolean
+  orientation?: number
 }
 
 // ---------------- PNG ----------------
@@ -102,6 +108,7 @@ function readPng(bytes: Bytes): Size {
   let colorType = 0
   let palette = false
   let pixels = false
+  let animated = false
   for (let at = 8; ; ) {
     const length = bytes.u32(at)
     const type = bytes.text(at + 4, 4)
@@ -116,10 +123,11 @@ function readPng(bytes: Bytes): Size {
       if (!PNG_DEPTHS[colorType]?.includes(bytes.u8(body + 8))) malformed('impossible color')
       size = { width: bytes.u32(body), height: bytes.u32(body + 4) }
     } else if (type === 'PLTE') palette = true
+    else if (type === 'acTL') animated = true
     else if (type === 'IDAT') pixels ||= length > 0
     else if (type === 'IEND') {
       if (!pixels || (colorType === 3 && !palette)) malformed('no pixels')
-      return size
+      return { ...size, animated }
     }
     at = body + length + 4
   }
@@ -134,7 +142,7 @@ const standsAlone = (marker: number) => marker === 0x01 || (marker >= 0xd0 && ma
 
 function readJpeg(bytes: Bytes): Size {
   let size: Size | null = null
-  let sideways = false
+  let orientation = 1
   let pixels = false
   for (let at = 2; ; ) {
     if (bytes.u8(at) !== 0xff) malformed('no marker')
@@ -142,7 +150,8 @@ function readJpeg(bytes: Bytes): Size {
     const marker = bytes.u8(at++)
     if (marker === 0xd9) {
       if (!size || !pixels) return malformed('no pixels')
-      return sideways ? { width: size.height, height: size.width } : size
+      const sideways = orientation >= 5 && orientation <= 8
+      return sideways ? { width: size.height, height: size.width, orientation } : { ...size, orientation }
     }
     if (standsAlone(marker)) continue
     if (marker === 0 || marker === 0xd8) malformed('unexpected marker')
@@ -154,7 +163,7 @@ function readJpeg(bytes: Bytes): Size {
       if (size || length < 8) malformed('wrong frame')
       size = { height: bytes.u16(at + 3), width: bytes.u16(at + 5) }
     } else if (marker === 0xe1 && bytes.is(at + 2, 'Exif\0\0')) {
-      sideways ||= isSideways(new Bytes(bytes.data.subarray(at + 8, at + length)))
+      if (orientation === 1) orientation = orientationOf(new Bytes(bytes.data.subarray(at + 8, at + length)))
     }
     at += length
     if (marker === 0xda) {
@@ -172,23 +181,23 @@ function readJpeg(bytes: Bytes): Size {
   }
 }
 
-/** EXIF orientations 5 to 8 show the image turned 90°. Damaged metadata is ignored, as browsers do. */
-function isSideways(tiff: Bytes): boolean {
+/** The EXIF orientation, 1 to 8; 5 to 8 show the image turned 90°. Damaged metadata is ignored, as browsers do. */
+function orientationOf(tiff: Bytes): number {
   try {
     const little = tiff.is(0, 'II')
-    if (!little && !tiff.is(0, 'MM')) return false
+    if (!little && !tiff.is(0, 'MM')) return 1
     const directory = tiff.u32(4, little)
     const count = tiff.u16(directory, little)
     for (let i = 0; i < count; i++) {
       const entry = directory + 2 + i * 12
       if (tiff.u16(entry, little) !== 0x0112) continue
       const orientation = tiff.u16(entry + 8, little)
-      return orientation >= 5 && orientation <= 8
+      return orientation >= 1 && orientation <= 8 ? orientation : 1
     }
   } catch (error) {
     if (!(error instanceof MalformedImage)) throw error
   }
-  return false
+  return 1
 }
 
 // ---------------- GIF ----------------
@@ -203,10 +212,10 @@ function readGif(bytes: Bytes): Size {
       if (length === 0) return
     }
   }
-  let pixels = false
+  let frames = 0
   for (;;) {
     const kind = bytes.u8(at++)
-    if (kind === 0x3b) return pixels ? size : malformed('no pixels')
+    if (kind === 0x3b) return frames ? { ...size, animated: frames > 1 } : malformed('no pixels')
     if (kind === 0x21) {
       at++
       skipBlocks()
@@ -217,7 +226,7 @@ function readGif(bytes: Bytes): Size {
       if (right > size.width || bottom > size.height) malformed('frame outside the image')
       at += 9 + colorTable(bytes.u8(at + 8)) + 1
       skipBlocks()
-      pixels = true
+      frames++
     } else malformed('unknown block')
   }
 }
@@ -229,13 +238,17 @@ function readWebp(bytes: Bytes): Size {
   if (end > bytes.length) malformed('cut short')
   let canvas: Size | null = null
   let first: Size | null = null
+  let animated = false
   for (let at = 12; at + 8 <= end; ) {
     const type = bytes.text(at, 4)
     const length = bytes.u32(at + 4, true)
     const body = at + 8
     if (body + length > end) malformed('cut short')
-    if (type === 'VP8X') canvas = { width: bytes.u24le(body + 4) + 1, height: bytes.u24le(body + 7) + 1 }
-    else if (type === 'ANMF') {
+    if (type === 'VP8X') {
+      canvas = { width: bytes.u24le(body + 4) + 1, height: bytes.u24le(body + 7) + 1 }
+      animated ||= (bytes.u8(body) & 0x02) !== 0
+    } else if (type === 'ANMF') {
+      animated = true
       const right = bytes.u24le(body) * 2 + bytes.u24le(body + 6) + 1
       const bottom = bytes.u24le(body + 3) * 2 + bytes.u24le(body + 9) + 1
       if (!canvas || right > canvas.width || bottom > canvas.height) malformed('frame outside the image')
@@ -252,7 +265,7 @@ function readWebp(bytes: Bytes): Size {
   }
   if (!first) return malformed('no pixels')
   if (canvas && (canvas.width !== first.width || canvas.height !== first.height)) malformed('contradictory dimensions')
-  return first
+  return { ...first, animated }
 }
 
 const READERS: Readonly<Record<ImageMime, (bytes: Bytes) => Size>> = {

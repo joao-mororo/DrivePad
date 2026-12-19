@@ -330,7 +330,8 @@ describe('three devices', () => {
         break
       }
     }
-  })
+    // 7 moments of about 12 complete syncs each: about 6 s alone, more with the whole suite running.
+  }, 20_000)
 
   it('three devices lose the answers to their first uploads and sync at the same time: no duplicates', async () => {
     const all = [await device(), await device(), await device()]

@@ -40,6 +40,7 @@ export const UNSEEN_MS = 24 * 60 * 60_000
 const DRIVE_UPLOAD = 'https://www.googleapis.com/upload/drive/v3'
 
 const FILE_FIELDS = 'id,name,mimeType,createdTime,modifiedTime,trashed,explicitlyTrashed,parents,md5Checksum,version,appProperties'
+const ASSET_FIELDS = 'id,name,mimeType,createdTime,modifiedTime,trashed,explicitlyTrashed,parents,size,sha256Checksum,appProperties'
 
 /** Moves between two folders by changing the parent: same file, same ID, no upload. */
 export interface DriveMove {
@@ -110,6 +111,51 @@ export interface DriveApi {
   findSubfolders(folderId: string): Promise<DriveFile[]>
   createSubfolder(parentId: string, folder: { folderId: string; name: string }): Promise<DriveFile>
   updateFolder(id: string, changes: FolderChanges): Promise<DriveFile>
+}
+
+/** appProperties of an image file: the asset's UUID, and the SHA-256 of the bytes it was sent with. */
+export const ASSET_ID_KEY = 'drivepadAssetId'
+export const ASSET_SHA256_KEY = 'drivepadSha256'
+export const ASSETS_FOLDER_NAME = 'Assets'
+/** Parts of a resumable upload. Drive wants multiples of 256 KiB (but for the last one). */
+export const UPLOAD_CHUNK_BYTES = 2 * 1024 * 1024
+
+/** Where a resumable upload is: finished, or how many bytes Drive has. */
+export type UploadProgress = { done: DriveFile } | { received: number }
+
+export interface AssetUpload {
+  /** One from `generateIds`: sending again with it never makes a second file. */
+  id: string
+  assetId: string
+  sha256: string
+  mime: string
+  size: number
+}
+
+/**
+ * Images (docs/ARCHITECTURE.md §11.8). Apart from `DriveApi`, so that the sync of notes does not see them.
+ * Image files are never updated: one is created per image, with a reserved ID.
+ * `signal` stops the request (timeout, or the account changed).
+ *
+ * The address of a resumable upload works without a token: it lives only in memory, while the upload is going on.
+ */
+export interface AssetDriveApi {
+  /** A file or folder by ID with its size and SHA-256, or null if it does not exist / is not accessible. */
+  getAssetFile(id: string): Promise<DriveFile | null>
+  /** Every file directly in those folders, trashed ones included. */
+  listAssetFiles(folderIds: readonly string[]): Promise<DriveFile[]>
+  createAssetsFolder(parentId: string, id: string): Promise<DriveFile>
+  /** Starts a resumable upload, and returns its address. */
+  startAssetUpload(folderId: string, upload: AssetUpload, signal?: AbortSignal): Promise<string>
+  /** Sends `chunk`, which starts at byte `start` of `total`. */
+  sendAssetChunk(session: string, chunk: Blob, start: number, total: number, signal?: AbortSignal): Promise<UploadProgress>
+  /** Asks how much of an interrupted upload Drive has. `not-found` (or 410): the upload must start again. */
+  askAssetUpload(session: string, total: number, signal?: AbortSignal): Promise<UploadProgress>
+  downloadAsset(fileId: string, signal?: AbortSignal): Promise<Blob>
+  /** Out of the trash; with `move`, also into another folder (when the one it was in is lost). */
+  restoreAssetFile(fileId: string, move?: DriveMove): Promise<DriveFile>
+  /** `limit` null: no limit. */
+  getStorageQuota(): Promise<{ limit: number | null; usage: number }>
 }
 
 // Drive IDs are URL-safe base64-like strings. Validating them prevents query injection.
@@ -200,8 +246,21 @@ interface GoogleErrorBody {
   error?: { message?: string; errors?: { reason?: string }[]; details?: { reason?: string }[] }
 }
 
-export function createDriveClient({ getAccessToken, onTokenRejected, fetch: fetchImpl = fetch }: DriveClientOptions): DriveApi {
-  async function send(url: string, init: RequestInit = {}, retried = false): Promise<Response> {
+/** A resumable upload says how far it got with `Range: bytes=0-<last>`; without it, Drive has nothing yet. */
+function progressOf(response: Response): { received: number } {
+  const range = /^bytes=0-(\d+)$/.exec(response.headers.get('Range') ?? '')
+  return { received: range ? Number(range[1]) + 1 : 0 }
+}
+
+/** The token goes with every request: only ever to an upload address of Drive itself. */
+function assertUploadSession(session: string): string {
+  if (!session.startsWith(`${DRIVE_UPLOAD}/files?`)) throw new DriveApiError('unknown', 0, 'Endereço de envio inesperado')
+  return session
+}
+
+export function createDriveClient({ getAccessToken, onTokenRejected, fetch: fetchImpl = fetch }: DriveClientOptions): DriveApi & AssetDriveApi {
+  /** `accept`: statuses that are answers and not errors (308 of a resumable upload). */
+  async function send(url: string, init: RequestInit = {}, retried = false, accept: readonly number[] = []): Promise<Response> {
     const token = await getAccessToken()
     let response: Response
     try {
@@ -216,7 +275,7 @@ export function createDriveClient({ getAccessToken, onTokenRejected, fetch: fetc
     } catch (error) {
       throw new DriveApiError('network', 0, error instanceof Error ? error.message : 'Falha de rede')
     }
-    if (response.ok) return response
+    if (response.ok || accept.includes(response.status)) return response
 
     let reason: string | null = null
     let detailReasons: string[] = []
@@ -233,7 +292,7 @@ export function createDriveClient({ getAccessToken, onTokenRejected, fetch: fetc
     if ((error.kind === 'auth' || error.kind === 'scope') && onTokenRejected) {
       const outcome = onTokenRejected(token, error.kind, { httpStatus: response.status, apiReason: reason })
       // Renewed while this request was in flight: one retry with the new token.
-      if (outcome.stale && !retried) return send(url, init, true)
+      if (outcome.stale && !retried) return send(url, init, true, accept)
       if (!outcome.stale) throw error.withAuthCause(outcome.cause)
     }
     throw error
@@ -250,7 +309,7 @@ export function createDriveClient({ getAccessToken, onTokenRejected, fetch: fetc
     }
   }
 
-  async function list(q: string, pageSize = 100): Promise<DriveFile[]> {
+  async function list(q: string, pageSize = 100, fields = FILE_FIELDS): Promise<DriveFile[]> {
     const files: DriveFile[] = []
     let pageToken: string | undefined
     do {
@@ -258,7 +317,7 @@ export function createDriveClient({ getAccessToken, onTokenRejected, fetch: fetc
         q,
         spaces: 'drive',
         pageSize: String(pageSize),
-        fields: `nextPageToken,incompleteSearch,files(${FILE_FIELDS})`,
+        fields: `nextPageToken,incompleteSearch,files(${fields})`,
         orderBy: 'createdTime',
       })
       if (pageToken) params.set('pageToken', pageToken)
@@ -406,5 +465,101 @@ export function createDriveClient({ getAccessToken, onTokenRejected, fetch: fetc
         body: JSON.stringify(metadata),
       })
     },
+
+    // ---------- Images ----------
+
+    async getAssetFile(id) {
+      try {
+        return await request<DriveFile>(`/files/${assertDriveId(id)}?fields=${ASSET_FIELDS}`)
+      } catch (error) {
+        if (error instanceof DriveApiError && error.kind === 'not-found') return null
+        throw error
+      }
+    },
+
+    async listAssetFiles(folderIds) {
+      const files = new Map<string, DriveFile>()
+      for (let i = 0; i < folderIds.length; i += FOLDERS_PER_QUERY) {
+        for (const file of await list(folderFilesQuery(folderIds.slice(i, i + FOLDERS_PER_QUERY)), 1000, ASSET_FIELDS)) files.set(file.id, file)
+      }
+      return [...files.values()]
+    },
+
+    createAssetsFolder(parentId, id) {
+      return request<DriveFile>(`/files?fields=${ASSET_FIELDS}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          id: assertDriveId(id),
+          name: ASSETS_FOLDER_NAME,
+          mimeType: FOLDER_MIME_TYPE,
+          parents: [assertDriveId(parentId)],
+          appProperties: { [ASSETS_FOLDER_MARKER.key]: ASSETS_FOLDER_MARKER.value },
+        }),
+      })
+    },
+
+    async startAssetUpload(folderId, { id, assetId, sha256, mime, size }, signal) {
+      const response = await send(`${DRIVE_UPLOAD}/files?uploadType=resumable&fields=${ASSET_FIELDS}`, {
+        method: 'POST',
+        signal,
+        headers: { 'X-Upload-Content-Type': mime, 'X-Upload-Content-Length': String(size) },
+        body: JSON.stringify({
+          id: assertDriveId(id),
+          name: `${assertUuid(assetId)}.${mime.split('/')[1]}`,
+          mimeType: mime,
+          parents: [assertDriveId(folderId)],
+          appProperties: { [ASSET_ID_KEY]: assetId, [ASSET_SHA256_KEY]: sha256 },
+        }),
+      })
+      const session = response.headers.get('Location')
+      if (!session) throw new DriveApiError('server', 0, 'O Google Drive não informou o endereço de envio')
+      return assertUploadSession(session)
+    },
+
+    async sendAssetChunk(session, chunk, start, total, signal) {
+      const response = await send(
+        assertUploadSession(session),
+        { method: 'PUT', signal, body: chunk, headers: { 'Content-Range': `bytes ${start}-${start + chunk.size - 1}/${total}` } },
+        false,
+        [308],
+      )
+      return uploadAnswer(response)
+    },
+
+    async askAssetUpload(session, total, signal) {
+      const response = await send(assertUploadSession(session), { method: 'PUT', signal, headers: { 'Content-Range': `bytes */${total}` } }, false, [308])
+      return uploadAnswer(response)
+    },
+
+    async downloadAsset(fileId, signal) {
+      const response = await send(`${DRIVE_API}/files/${assertDriveId(fileId)}?alt=media`, { signal })
+      try {
+        return await response.blob()
+      } catch (error) {
+        throw new DriveApiError('network', 0, error instanceof Error ? error.message : 'Download interrompido')
+      }
+    },
+
+    restoreAssetFile(fileId, move) {
+      return request<DriveFile>(`/files/${assertDriveId(fileId)}?fields=${ASSET_FIELDS}${moveParams(move)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ trashed: false }),
+      })
+    },
+
+    async getStorageQuota() {
+      const { storageQuota } = await request<{ storageQuota?: { limit?: string; usage?: string } }>('/about?fields=storageQuota(limit,usage)')
+      const limit = Number(storageQuota?.limit)
+      return { limit: storageQuota?.limit && Number.isFinite(limit) ? limit : null, usage: Number(storageQuota?.usage) || 0 }
+    },
+  }
+
+  async function uploadAnswer(response: Response): Promise<UploadProgress> {
+    if (response.status === 308) return progressOf(response)
+    try {
+      return { done: (await response.json()) as DriveFile }
+    } catch (error) {
+      throw new DriveApiError('network', 0, error instanceof Error ? error.message : 'Resposta incompleta')
+    }
   }
 }

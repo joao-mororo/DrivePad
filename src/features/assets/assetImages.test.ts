@@ -180,3 +180,46 @@ describe('reading once, and letting go', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 })
+
+describe('an image that is not here yet (the note came before it)', () => {
+  it('whoever brings images is told which ones on screen are missing', async () => {
+    const { images } = setup({ b: { asset: asset('b'), blob: bytes() } })
+    const told: string[] = []
+    images.onUnavailable((id) => told.push(id))
+    const release = images.use('a', () => {})
+    images.use('b', () => {})
+    await settle()
+    expect(told).toEqual(['a'])
+    expect(images.unavailable()).toEqual(['a'])
+    release()
+    // Off screen: no longer asked for.
+    expect(images.unavailable()).toEqual([])
+  })
+
+  it('shown by itself as soon as it arrives, without opening the note again', async () => {
+    const stored: Record<string, { asset?: Asset; blob?: Blob }> = {}
+    const { images, repository } = setup(stored)
+    const listener = vi.fn()
+    images.use('a', listener)
+    await settle()
+    expect(images.get('a')).toEqual({ state: 'unavailable' })
+
+    stored.a = { asset: asset('a'), blob: bytes() }
+    images.refresh('a')
+    await settle()
+    expect(images.get('a')).toMatchObject({ state: 'ready', size: { width: 30, height: 20 } })
+    expect(repository.getBlob).toHaveBeenCalledTimes(2)
+    expect(listener).toHaveBeenCalled()
+  })
+
+  it('an image already shown, or not on screen, is not read again', async () => {
+    const { images, repository } = setup({ a: { asset: asset('a'), blob: bytes() } })
+    images.use('a', () => {})
+    await settle()
+    images.refresh('a')
+    images.refresh('elsewhere')
+    await settle()
+    expect(repository.getBlob).toHaveBeenCalledTimes(1)
+    expect(images.get('a').state).toBe('ready')
+  })
+})

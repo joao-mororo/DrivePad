@@ -28,6 +28,8 @@ import { DEFAULT_SETTINGS, type ThemePreference, type TreeIndicator } from '@/ty
 import { setFontSize } from '@/features/settings/settingsActions'
 import { shortcut } from '@/utils/platform'
 import { notepadTimestamp } from '@/utils/text'
+import { imagePicker } from '@/features/assets/insertImages'
+import { formatOf } from '@/features/notes/noteRules'
 
 async function setTreeIndicator(indicator: TreeIndicator, shown: boolean) {
   if (!(await settingsRepository.setTreeIndicator(indicator, shown))) {
@@ -147,6 +149,9 @@ export function AppMenu() {
           </MenubarItem>
           <MenubarItem onSelect={() => surface()?.insertText(notepadTimestamp(new Date()))}>
             Hora/Data <MenubarShortcut>F5</MenubarShortcut>
+          </MenubarItem>
+          <MenubarItem disabled={!!ws.activeNote && formatOf(ws.activeNote) !== 'markdown'} onSelect={() => imagePicker.open()}>
+            Inserir imagem…
           </MenubarItem>
         </MenubarContent>
       </MenubarMenu>

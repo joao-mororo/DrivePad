@@ -1,3 +1,5 @@
+import type { AssetsFolderState } from './asset'
+
 /** The Google account connected to DrivePad, as stored locally. */
 export interface DriveAccount {
   /** Drive `about.user.permissionId`: stable per Google account; the key for everything remote. */
@@ -22,6 +24,8 @@ export interface DriveAccount {
   disconnectedAt: number | null
   /** When the user decided which pre-existing local notes to link to this account (null = not asked yet). */
   linkDecisionAt: number | null
+  /** The folder of images (docs/ARCHITECTURE.md §11.8). Written only by the sync of images. */
+  assetsFolder?: AssetsFolderState
 }
 
 /** Drive file metadata. Note fields are present for files, not folders. */
@@ -39,6 +43,10 @@ export interface DriveFile {
   /** Monotonic per-file change counter (int64 as string). */
   version?: string
   modifiedTime?: string
+  /** Bytes of the content (int64 as string). Asked for only for images. */
+  size?: string
+  /** SHA-256 of the content, as Drive computed it. Asked for only for images. */
+  sha256Checksum?: string
 }
 
 export interface DriveUser {

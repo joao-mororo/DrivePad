@@ -34,6 +34,10 @@ export interface ValidatedImage {
   height: number
   sha256: string
   originalName: string | null
+  /** See ImageStructure: animated images are kept as they are. */
+  animated: boolean
+  /** EXIF orientation (JPEG), 1 to 8. */
+  orientation: number
 }
 
 /**
@@ -54,7 +58,7 @@ export async function validateImage(file: Blob): Promise<ValidatedImage> {
   }
   const mime = detectFormat(data)
   if (!mime) throw new ImageValidationError(looksLikeSvg(data) ? 'svg' : 'unsupported')
-  const { width, height } = structureOf(data, mime)
+  const { width, height, animated, orientation } = structureOf(data, mime)
   if (Math.max(width, height) > IMAGE_MAX_SIDE || width * height > IMAGE_MAX_PIXELS) throw new ImageValidationError('too-many-pixels')
   return {
     blob: new Blob([data], { type: mime }),
@@ -64,6 +68,8 @@ export async function validateImage(file: Blob): Promise<ValidatedImage> {
     height,
     sha256: await sha256(data),
     originalName: file instanceof File ? cleanName(file.name) : null,
+    animated,
+    orientation,
   }
 }
 

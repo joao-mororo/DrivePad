@@ -14,7 +14,10 @@
   <p id="ask" hidden><label>ID do cliente OAuth (o mesmo do app; não é gravado): <input id="client" size="60" autocomplete="off" placeholder="….apps.googleusercontent.com" /></label></p>
   <p><button id="login">1. Entrar com a conta de teste</button> <span id="account"></span></p>
   <p><label><input type="checkbox" id="sure" disabled /> Esta é a conta de teste</label></p>
+  <p><label><input type="checkbox" id="only-images" /> Só as verificações de imagens (5.1 a 5.8, cerca de 2 minutos)</label></p>
   <p><button id="run" disabled>2. Rodar os testes</button> <button id="clean" disabled>3. Mandar a pasta de teste para a lixeira</button></p>
+  <p>Teste manual 5.9 (aba fechada de verdade): <button id="manual" disabled>4. Começar: enviar devagar e fechar a aba no aviso</button></p>
+  <p id="reopened" hidden>Esta página foi reaberta no meio do 5.9: <button id="resume" disabled>5. Continuar o 5.9</button></p>
   <p id="now" role="status"></p>
   <ol id="results"></ol>
   <script type="module" src="./main.ts"></script>

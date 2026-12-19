@@ -32,6 +32,11 @@ export type SaveState = 'saved' | 'dirty' | 'saving' | 'error'
 export interface EditorHandle {
   /** The active editor, whatever the mode. Null while it loads. */
   readonly surface: EditorSurface | null
+  /**
+   * Changes when another note is opened in the editor (not when a new note is created from what was typed, nor when
+   * the editing mode changes): work started for one note, such as storing an image, is never finished in another.
+   */
+  readonly document: number
   /** Persists any pending change immediately. */
   flush(): Promise<void>
   hasUnsavedChanges(): boolean

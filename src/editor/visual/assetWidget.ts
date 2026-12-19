@@ -22,7 +22,9 @@ export class AssetImageWidget extends WidgetType {
     const el = document.createElement('span')
     const draw = () => {
       const image = assetImages.get(assetId)
-      el.className = `md-image md-asset md-asset-${image.state}`
+      // Selected (assetActions.ts) stays selected when the image finishes loading.
+      const selected = el.classList.contains('md-asset-selected')
+      el.className = `md-image md-asset md-asset-${image.state}${selected ? ' md-asset-selected' : ''}`
       el.replaceChildren(this.content(image, width, view))
       view.requestMeasure()
     }

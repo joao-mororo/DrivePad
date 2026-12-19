@@ -65,7 +65,49 @@ export function createAssetsRepository(database: DrivePadDatabase, now: () => nu
       }
     },
 
+    /**
+     * An image that came from Drive, under the ID the notes use. Bytes already here under that ID are never
+     * replaced: `different` means they are another image, and both are kept (this one is not stored).
+     * `same`: it was here already (its bytes are put back if they were gone).
+     */
+    async storeAs(id: string, image: ValidatedImage): Promise<'stored' | 'same' | 'different'> {
+      try {
+        return await database.transaction('rw', [database.assets, database.assetBlobs], async () => {
+          const existing = await database.assets.get(id)
+          if (existing) {
+            if (existing.sha256 !== image.sha256 || existing.size !== image.size) return 'different'
+            if (!(await hasBlob(database, id))) await database.assetBlobs.put({ id, blob: image.blob })
+            return 'same'
+          }
+          const timestamp = now()
+          await database.assets.add({
+            id,
+            mime: image.mime,
+            size: image.size,
+            width: image.width,
+            height: image.height,
+            sha256: image.sha256,
+            originalName: image.originalName,
+            createdAt: timestamp,
+            lastUsedAt: timestamp,
+          })
+          await database.assetBlobs.add({ id, blob: image.blob })
+          return 'stored'
+        })
+      } catch (error) {
+        throw new AssetStorageError(isQuotaError(error) ? 'quota' : 'failed', error)
+      }
+    },
+
     // ---- Without the bytes ----
+
+    /** The asset with exactly these bytes, if there is one (what `create` would reuse). */
+    findSame: (image: Pick<ValidatedImage, 'sha256' | 'size' | 'mime'>): Promise<Asset | undefined> =>
+      database.assets
+        .where('sha256')
+        .equals(image.sha256)
+        .filter((a) => a.size === image.size && a.mime === image.mime)
+        .first(),
 
     get: (id: string): Promise<Asset | undefined> => database.assets.get(id),
 

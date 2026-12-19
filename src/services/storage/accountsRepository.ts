@@ -36,6 +36,8 @@ export function createAccountsRepository(database: DrivePadDatabase, now: () => 
           connectedAt: timestamp,
           disconnectedAt: null,
           linkDecisionAt: existing?.linkDecisionAt ?? null,
+          // Without it, a folder of images being created could be created twice.
+          ...(existing?.assetsFolder ? { assetsFolder: existing.assetsFolder } : {}),
         }
         await database.driveAccounts.put(account)
         return account

@@ -238,6 +238,18 @@
   border-radius: 4px;
   vertical-align: bottom;
 }
+/* A selected image (clicked): outlined, with its actions next to it (assetActions.ts). */
+.visual-editor .md-asset {
+  cursor: pointer;
+}
+.visual-editor .md-asset-selected img,
+.visual-editor .md-asset-selected .md-asset-place {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.visual-editor .cm-editor:not(.cm-focused) .md-asset-selected img {
+  outline-color: transparent;
+}
 @media (min-width: 768px) {
   .visual-editor .md-asset img,
   .visual-editor .md-asset-place {

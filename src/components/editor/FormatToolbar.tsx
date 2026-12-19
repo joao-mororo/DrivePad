@@ -5,6 +5,7 @@ import {
   Code,
   Ellipsis,
   Heading,
+  ImagePlus,
   Italic,
   Link,
   List,
@@ -41,6 +42,8 @@ interface FormatToolbarProps {
   /** The bar shared with the title: its width, not the window's, decides how many tools are shown. */
   bar: HTMLElement | null
   onLink(): void
+  /** Opens the file picker. */
+  onImage?(): void
 }
 
 interface Tool {
@@ -58,7 +61,7 @@ const ALL = 640
 const MEDIUM = 440
 const SMALL = 360
 
-export function FormatToolbar({ view, formats, disabled, bar, onLink }: FormatToolbarProps) {
+export function FormatToolbar({ view, formats, disabled, bar, onLink, onImage }: FormatToolbarProps) {
   const width = useElementWidth(bar) ?? Infinity
   const linkAfterMenu = useRef(false)
   const run = (command: Command) => () => {
@@ -101,6 +104,11 @@ export function FormatToolbar({ view, formats, disabled, bar, onLink }: FormatTo
 
   const insertItems = (
     <>
+      {onImage && (
+        <DropdownMenuItem onSelect={onImage}>
+          <ImagePlus /> Imagem…
+        </DropdownMenuItem>
+      )}
       <DropdownMenuItem onSelect={run(insertTable)}>
         <Table /> Tabela
       </DropdownMenuItem>
