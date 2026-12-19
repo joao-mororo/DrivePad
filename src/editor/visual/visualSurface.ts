@@ -3,10 +3,11 @@ import { Compartment, EditorState, Prec, Transaction, type Extension } from '@co
 import { EditorView, keymap, placeholder } from '@codemirror/view'
 import { diff } from '../listEditing'
 import type { EditorSurface } from '../surface'
+import { imageActions, selectImageAt, type SelectedImage } from './assetActions'
 import { caretRules, restingPlace } from './caret'
 import { visualCommands } from './commands'
 import { markdownDecorations, setFindMatch } from './decorations'
-import { linkTarget, type LinkTarget } from './format'
+import { isAssetImage, linkTarget, type LinkTarget } from './format'
 import { markdownLanguageSupport } from './language'
 import { openLink } from './links'
 import { linkTooltip } from './linkTooltip'
@@ -23,6 +24,9 @@ export interface VisualCallbacks {
   onUpdate?(view: EditorView): void
   onBlur?(): void
   onEditLink?(target: LinkTarget): void
+  /** An image of DrivePad, selected: its description is to be edited, or the image itself shown. */
+  onDescribeImage?(image: SelectedImage): void
+  onOpenImage?(image: SelectedImage): void
 }
 
 export interface VisualSurface extends EditorSurface {
@@ -71,7 +75,7 @@ function clickEmptyCell(view: EditorView, event: MouseEvent): boolean {
 /** With nothing to turn into a link, nor a link to edit, the key is left to the app (command palette). */
 function editLink(view: EditorView, callbacks: VisualCallbacks): boolean {
   const target = linkTarget(view.state)
-  if (view.state.selection.main.empty && !target.existing) return false
+  if ((view.state.selection.main.empty && !target.existing) || isAssetImage(target)) return false
   callbacks.onEditLink?.(target)
   return true
 }
@@ -95,12 +99,13 @@ export function createVisualSurface(parent: HTMLElement, options: VisualOptions,
     caretRules,
     visualCommands,
     linkTooltip((target) => callbacks.onEditLink?.(target)),
+    imageActions({ onDescribe: (image) => callbacks.onDescribeImage?.(image), onOpen: (image) => callbacks.onOpenImage?.(image) }),
     EditorView.domEventHandlers({
       blur: () => callbacks.onBlur?.(),
       mousedown(event, view) {
         // A plain click places the caret; following a link is always deliberate.
         if (event.button !== 0) return false
-        if (!(event.ctrlKey || event.metaKey)) return !event.shiftKey && clickEmptyCell(view, event)
+        if (!(event.ctrlKey || event.metaKey)) return !event.shiftKey && (selectImageAt(view, event) || clickEmptyCell(view, event))
         const pos = view.posAtCoords({ x: event.clientX, y: event.clientY })
         const url = pos === null ? null : linkAt(view.state, pos)
         if (!url) return false
@@ -172,11 +177,16 @@ export function createVisualSurface(parent: HTMLElement, options: VisualOptions,
       view.focus()
       selectAll(view)
     },
-    insertText(text) {
+    insertText(text, at) {
       view.focus()
       if (view.state.readOnly) return
-      view.dispatch(view.state.replaceSelection(text), { userEvent: text ? 'input.paste' : 'delete.cut', scrollIntoView: true })
+      if (at === undefined) view.dispatch(view.state.replaceSelection(text), { userEvent: text ? 'input.paste' : 'delete.cut', scrollIntoView: true })
+      else {
+        const pos = Math.min(at, view.state.doc.length)
+        view.dispatch({ changes: { from: pos, insert: text }, selection: { anchor: pos + text.length }, userEvent: 'input.drop', scrollIntoView: true })
+      }
     },
+    positionAt: (x, y) => view.posAtCoords({ x, y }),
     revealRange(start, end) {
       view.dispatch({ selection: { anchor: start, head: end }, effects: EditorView.scrollIntoView(start, { y: 'center' }) })
       view.dispatch({ effects: setFindMatch.of({ from: start, to: end }) })

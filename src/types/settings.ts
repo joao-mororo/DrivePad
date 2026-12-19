@@ -24,6 +24,8 @@ export interface Preferences {
   showTreeIcons: boolean
   /** Arrows of the folders in the sidebar. */
   showTreeArrows: boolean
+  /** Images not on screen are downloaded on mobile data too (otherwise only on Wi-Fi). Local to this device. */
+  imageDownloadsOnMobileData: boolean
 }
 
 export type TreeIndicator = 'showTreeIcons' | 'showTreeArrows'
@@ -55,5 +57,6 @@ export const DEFAULT_SETTINGS: Settings = {
     expandedFolders: [],
     showTreeIcons: true,
     showTreeArrows: false,
+    imageDownloadsOnMobileData: false,
   },
 }

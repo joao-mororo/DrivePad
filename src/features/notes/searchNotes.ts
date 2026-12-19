@@ -1,5 +1,7 @@
+import { blankAssetReferences } from '@/features/assets/assetReferences'
 import type { Note } from '@/types/note'
 import { displayTitle } from './displayName'
+import { formatOf } from './noteRules'
 
 export interface SearchResult {
   note: Note
@@ -9,6 +11,12 @@ export interface SearchResult {
 
 /** Without accents and in lower case: how texts are compared in searches. */
 export const normalize = (s: string) => s.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase()
+
+/**
+ * What is searched in a note: its text, without the IDs and widths of the images kept by
+ * DrivePad (their descriptions stay). Every position is the same as in the content.
+ */
+export const searchableContent = (note: Note) => (formatOf(note) === 'markdown' ? blankAssetReferences(note.content) : note.content)
 
 /**
  * Accent- and case-insensitive search. Title matches rank above content
@@ -31,7 +39,7 @@ export function searchNotes(
       continue
     }
     // NFD normalization can change length; search on a per-char-normalized copy to map indexes back.
-    const content = note.content
+    const content = searchableContent(note)
     const folded = Array.from(content, (ch) => normalize(ch).charAt(0) || ch).join('')
     const index = folded.indexOf(q)
     if (index !== -1) {

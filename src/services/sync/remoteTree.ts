@@ -1,4 +1,4 @@
-import { FOLDER_ID_KEY, isReleased, isSubfolder, NOTE_ID_KEY, type DriveApi } from '@/services/google/driveClient'
+import { FOLDER_ID_KEY, FOLDER_MIME_TYPE, isReleased, isSubfolder, NOTE_ID_KEY, SUBFOLDER_MARKER, UNSEEN_MS, type DriveApi } from '@/services/google/driveClient'
 import type { DriveFile } from '@/types/google'
 import type { Folder } from '@/types/folder'
 import type { RemoteFolder } from './folderStore'
@@ -11,11 +11,25 @@ export function isOutdated(file: DriveFile, knownVersion: string | null): boolea
   return file.version !== undefined && knownVersion !== null && BigInt(file.version) < BigInt(knownVersion)
 }
 
+/** A folder that Drive created and does not show yet, as it was confirmed. */
+const asConfirmed = (folder: Folder, parentDriveId: string): DriveFile => ({
+  id: folder.driveFolderId!,
+  name: folder.remoteName ?? folder.name,
+  mimeType: FOLDER_MIME_TYPE,
+  createdTime: new Date(folder.createdAt).toISOString(),
+  trashed: false,
+  parents: [parentDriveId],
+  ...(folder.remoteVersion !== null ? { version: folder.remoteVersion } : {}),
+  appProperties: { [SUBFOLDER_MARKER.key]: SUBFOLDER_MARKER.value, [FOLDER_ID_KEY]: folder.id },
+})
+
 /** DrivePad's folders as they are in Drive now. */
 export interface RemoteTree {
   live: RemoteFolder[]
   /** Local IDs of known folders that are no longer in DrivePad. */
   gone: Set<string>
+  /** Local IDs of folders just created that Drive has now shown. */
+  seen: Set<string>
   /** Folders in the trash, inside DrivePad, parents before children. Released ones (see `released`) have an empty `id`. */
   trashed: RemoteFolder[]
   /**
@@ -33,15 +47,21 @@ export interface RemoteTree {
  * changes, so nothing is taken as deleted, and no outdated answer is used,
  * without reading that folder by ID first.
  */
-export async function readRemoteTree(drive: DriveApi, rootId: string, known: readonly Folder[]): Promise<RemoteTree> {
+export async function readRemoteTree(drive: DriveApi, rootId: string, known: readonly Folder[], now: number): Promise<RemoteTree> {
   const files = new Map((await drive.listSubfolders()).map((f) => [f.id, f]))
+  const driveIds = new Map(known.map((f) => [f.id, f.driveFolderId]))
+  const unseen = new Set<string>()
   for (const folder of known) {
     if (folder.driveFolderId === null) continue
     const listed = files.get(folder.driveFolderId)
     if (listed ? !isOutdated(listed, folder.remoteVersion) : folder.deletedAt !== null && folder.syncStatus === 'synced') continue
     const file = await drive.getFile(folder.driveFolderId)
     if (file && (isSubfolder(file) || isReleased(file))) files.set(file.id, file)
-    else files.delete(folder.driveFolderId)
+    else if (!file && folder.unseenSince !== undefined && now - folder.unseenSince < UNSEEN_MS) {
+      unseen.add(folder.id)
+      const parentId = folder.syncedParentId === null ? rootId : driveIds.get(folder.syncedParentId)
+      if (parentId) files.set(folder.driveFolderId, asConfirmed(folder, parentId))
+    } else files.delete(folder.driveFolderId)
   }
   const checked = new Set([rootId])
   // Parents that the search does not show yet (what is added here is visited too).
@@ -81,14 +101,14 @@ export async function readRemoteTree(drive: DriveApi, rootId: string, known: rea
     }
   }
 
-  const knownDriveIds = new Map(known.map((f) => [f.id, f.driveFolderId]))
   return {
     // Two Drive folders of the same local one (a lost response): both are it, and one represents it.
     live: [...live].map(([id, twins]) => {
       const oldestFirst = twins.sort((a, b) => Date.parse(a.file.createdTime) - Date.parse(b.file.createdTime) || (a.file.id < b.file.id ? -1 : 1))
-      return oldestFirst.find((t) => t.file.id === knownDriveIds.get(id)) ?? oldestFirst[0]
+      return oldestFirst.find((t) => t.file.id === driveIds.get(id)) ?? oldestFirst[0]
     }),
     gone: new Set(known.filter((f) => f.driveFolderId !== null && !live.has(f.id)).map((f) => f.id)),
+    seen: new Set(known.filter((f) => f.unseenSince !== undefined && !unseen.has(f.id)).map((f) => f.id)),
     trashed,
     released: new Set(released.filter((f) => !f.trashed).map((f) => f.id)),
     places,

@@ -35,3 +35,15 @@ export const SCHEMA_V4 = {
   notes: 'id, updatedAt, deletedAt, syncStatus, driveFileId, accountId, folderId',
   folders: 'id, parentId, accountId',
 } as const
+
+/**
+ * v5 (images): only new tables, and no upgrade function. Existing records are not
+ * touched, and a window still on v4 keeps working. The bytes are in a table of
+ * their own so that listing images never loads them.
+ */
+export const SCHEMA_V5 = {
+  ...SCHEMA_V4,
+  assets: 'id, sha256',
+  assetBlobs: 'id',
+  assetFiles: '[accountId+assetId], assetId',
+} as const

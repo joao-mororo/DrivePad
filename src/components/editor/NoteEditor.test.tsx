@@ -294,7 +294,7 @@ describe('title and tools in one bar', () => {
     expect(tools()).toEqual(visible)
     if (!hidden) return
     await openMenu('Mais formatação')
-    expect(menuItems().map((i) => i.textContent!.trim().replace(/Ctrl.*/, '').trim())).toEqual([...hidden, 'Tabela', 'Bloco de código', 'Separador'])
+    expect(menuItems().map((i) => i.textContent!.trim().replace(/Ctrl.*/, '').trim())).toEqual([...hidden, 'Imagem…', 'Tabela', 'Bloco de código', 'Separador'])
   })
 
   it('the tools in the menu work, show their state, and Link opens its dialog', async () => {

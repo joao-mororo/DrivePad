@@ -15,6 +15,7 @@ const REASONS: Record<NoteRevision['reason'], string> = {
   'conflict-resolved': 'Descartada ao resolver um conflito',
   'deleted-remotely': 'Excluída em outro lugar',
   'replaced-while-editing': 'Substituída enquanto você digitava',
+  overwritten: 'Substituída por outra alteração',
 }
 
 const SOURCES: Record<NoteRevision['source'], string> = {

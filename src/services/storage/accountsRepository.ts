@@ -7,6 +7,8 @@ import type { DriveAccount, DriveUser } from '@/types/google'
  */
 export function createAccountsRepository(database: DrivePadDatabase, now: () => number = Date.now) {
   return {
+    now,
+
     get: (accountId: string) => database.driveAccounts.get(accountId),
 
     async getConnected(): Promise<DriveAccount | undefined> {
@@ -28,10 +30,14 @@ export function createAccountsRepository(database: DrivePadDatabase, now: () => 
           photoUrl: user.photoLink ?? null,
           folderId: existing?.folderId ?? null,
           folderCheckedAt: existing?.folderCheckedAt ?? null,
+          lostFolderId: existing?.lostFolderId ?? null,
+          ...(existing?.folderUnseenSince !== undefined ? { folderUnseenSince: existing.folderUnseenSince } : {}),
           connected: true,
           connectedAt: timestamp,
           disconnectedAt: null,
           linkDecisionAt: existing?.linkDecisionAt ?? null,
+          // Without it, a folder of images being created could be created twice.
+          ...(existing?.assetsFolder ? { assetsFolder: existing.assetsFolder } : {}),
         }
         await database.driveAccounts.put(account)
         return account
@@ -43,10 +49,16 @@ export function createAccountsRepository(database: DrivePadDatabase, now: () => 
       await database.driveAccounts.update(accountId, { linkDecisionAt: now() })
     },
 
-    async setFolder(accountId: string, folderId: string | null): Promise<void> {
+    /**
+     * `lostFolderId`: the folder this one replaces, if it was lost. Stays recorded until sync deals with it (`relinkAfterFolderLoss`).
+     * `created`: the folder is new, and counts as not seen until it is set again without this.
+     */
+    async setFolder(accountId: string, folderId: string | null, lostFolderId: string | null = null, created = false): Promise<void> {
       const updated = await database.driveAccounts.update(accountId, {
         folderId,
         folderCheckedAt: folderId ? now() : null,
+        folderUnseenSince: created ? now() : undefined,
+        ...(lostFolderId ? { lostFolderId } : {}),
       })
       if (!updated) throw new Error(`Conta desconhecida: ${accountId}`)
     },

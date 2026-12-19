@@ -33,9 +33,35 @@ export interface NoteRevision {
   /**
    * `replaced-while-editing`: a version that arrived (sync, another tab) while
    * this device had unsaved typing on the same note, and was replaced by it.
+   * `overwritten`: a text that was in Drive and that another change took the place of
+   * (or deleted), maybe without having seen it.
    */
-  reason: 'conflict-detected' | 'conflict-resolved' | 'deleted-remotely' | 'replaced-while-editing'
+  reason: 'overwritten' | 'conflict-detected' | 'conflict-resolved' | 'deleted-remotely' | 'replaced-while-editing'
   createdAt: number
+}
+
+/**
+ * A text sent to Drive with no confirmation yet. The answer may have been lost after Drive
+ * took it, so finding one of these there is finding what this device wrote (docs §8.4).
+ */
+export interface UnconfirmedUpload {
+  md5: string
+  title: string
+  /** Name and place (local folder) the file has if this upload was taken. */
+  name: string
+  folderId: string | null
+  localVersion: number
+  at: number
+}
+
+/**
+ * Drive confirmed that it created a file, but has not shown it yet (docs §8.4).
+ * Until it does, not finding it says nothing about the file.
+ */
+export interface UnseenFile {
+  since: number
+  checks: number
+  nextCheckAt: number
 }
 
 export interface Note {
@@ -60,6 +86,13 @@ export interface Note {
    */
   accountId: string | null
   driveFileId: string | null
+  /** Drive ID for the file this note is about to create, kept from before the first attempt until one is confirmed. */
+  reservedDriveId?: string | null
+  /** Absent = nothing in doubt. Oldest first. */
+  unconfirmed?: UnconfirmedUpload[]
+  unseen?: UnseenFile
+  /** MD5 of the last text this device put in Drive: if another one takes its place there, this device keeps a copy. */
+  sentMd5?: string | null
   /** Folder the note is in. Absent or null = root (notes from before folders are not rewritten to add it). */
   folderId?: string | null
   syncStatus: SyncStatus

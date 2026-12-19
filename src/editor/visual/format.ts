@@ -1,5 +1,6 @@
 import type { ChangeSpec, EditorState } from '@codemirror/state'
 import type { Command, EditorView, KeyBinding } from '@codemirror/view'
+import { parseAssetAddress } from '@/features/assets/assetReferences'
 import { exactEdit } from './caret'
 import { linkSource } from './links'
 import { setStoredMarks, storedMarksField } from './pending'
@@ -264,6 +265,9 @@ export function linkTarget(state: EditorState, pos?: number): LinkTarget {
   const to = Math.min(main.to, line.to)
   return { kind: 'link', from: main.from, to, text: state.sliceDoc(main.from, to), url: '', existing: false }
 }
+
+/** The reference to an image kept by DrivePad is not an address to be read or edited by hand. */
+export const isAssetImage = (target: LinkTarget) => target.kind === 'image' && parseAssetAddress(target.url) !== null
 
 /** `url: null` removes the link and keeps its text. */
 export function applyLink(view: EditorView, target: LinkTarget, text: string, url: string | null) {

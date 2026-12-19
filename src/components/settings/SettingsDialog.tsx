@@ -79,7 +79,7 @@ export function SettingsDialog() {
   const { dialog, setDialog } = useWorkspace()
   const { settings } = useSettings()
   const { preference, setTheme } = useTheme()
-  const { editorMode, fontSize, wordWrap, showStatusBar } = settings.preferences
+  const { editorMode, fontSize, wordWrap, showStatusBar, imageDownloadsOnMobileData } = settings.preferences
   const open = dialog?.type === 'settings'
   const [persistence, setPersistence] = useState<PersistenceState | null>(null)
 
@@ -175,6 +175,14 @@ export function SettingsDialog() {
           </h3>
           <p className="text-sm">As anotações são salvas automaticamente neste dispositivo.</p>
           {persistence && <p className="text-xs text-muted-foreground">{PERSISTENCE_LABEL[persistence]}</p>}
+          <Row label="Baixar imagens usando dados móveis" htmlFor="pref-mobile-images">
+            <Switch
+              id="pref-mobile-images"
+              checked={imageDownloadsOnMobileData}
+              onCheckedChange={(v) => void settingsRepository.updatePreferences({ imageDownloadsOnMobileData: v })}
+            />
+          </Row>
+          <p className="text-xs text-muted-foreground">Desligado, só as imagens abertas na tela são baixadas fora do Wi-Fi.</p>
         </section>
       </DialogContent>
     </Dialog>

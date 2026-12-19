@@ -1,7 +1,7 @@
 import type { AccountsRepository } from '@/services/storage/accountsRepository'
 import type { DriveFile } from '@/types/google'
 import { originLock, type WithLock } from '@/utils/lock'
-import { isAppFolder, isReleased, type DriveApi } from './driveClient'
+import { isAppFolder, isReleased, UNSEEN_MS, type DriveApi } from './driveClient'
 import { AuthRequiredError, DriveApiError, type DriveErrorKind } from './driveErrors'
 
 /**
@@ -15,13 +15,20 @@ export type AppFolderOutcome = 'reused' | 'found' | 'created' | 'switched'
 export interface AppFolderResult {
   folderId: string
   outcome: AppFolderOutcome
-  /** Previously stored folder that no longer exists or was trashed (notes must be re-linked by the sync engine). */
+  /**
+   * Previously stored folder that no longer exists or was trashed. Reported by every call until the
+   * sync engine has re-linked the notes, whoever was the first to notice.
+   */
   lostFolderId: string | null
   /** Other DrivePad folders of this account that could not be cleaned up because they hold files. */
   duplicateFolderIds: string[]
 }
 
-export type AppFolderErrorKind = DriveErrorKind | 'no-account'
+/**
+ * `unconfirmed`: Drive confirmed the creation of the folder long ago and never showed it. Whether it exists is
+ * not known, so the app goes on waiting for that one: a second folder is never created on its own.
+ */
+export type AppFolderErrorKind = DriveErrorKind | 'no-account' | 'unconfirmed'
 
 const MESSAGES: Record<AppFolderErrorKind, string> = {
   auth: 'A autorização do Google expirou. Conecte a conta novamente.',
@@ -33,6 +40,8 @@ const MESSAGES: Record<AppFolderErrorKind, string> = {
   network: 'Sem conexão com o Google Drive. As anotações continuam salvas neste dispositivo.',
   'not-found': 'Não foi possível encontrar a pasta DrivePad.',
   unknown: 'Não foi possível preparar a pasta DrivePad no Google Drive.',
+  unconfirmed:
+    'O Google Drive confirmou a criação da pasta DrivePad, mas ainda não a mostra. Para não duplicar a pasta, nenhuma outra será criada. As anotações continuam salvas neste dispositivo e serão enviadas quando ela aparecer.',
   'no-account': 'Nenhuma conta Google conectada.',
 }
 
@@ -46,7 +55,7 @@ export class AppFolderError extends Error {
   }
 
   get retryable(): boolean {
-    return this.kind === 'network' || this.kind === 'rate-limit' || this.kind === 'server' || this.kind === 'storage-quota'
+    return this.kind === 'network' || this.kind === 'rate-limit' || this.kind === 'server' || this.kind === 'storage-quota' || this.kind === 'unconfirmed'
   }
 }
 
@@ -94,7 +103,7 @@ export function createAppFolderService({ drive, accounts, withLock = originLock,
     const account = await accounts.get(accountId)
     if (!account) throw new AppFolderError('no-account')
 
-    let lostFolderId: string | null = null
+    let lostFolderId = account.lostFolderId ?? null
 
     // 1. The stored ID is the primary reference: verify it is still a usable DrivePad folder.
     if (account.folderId) {
@@ -108,12 +117,22 @@ export function createAppFolderService({ drive, accounts, withLock = originLock,
           return {
             folderId: canonical.id,
             outcome: 'switched',
-            lostFolderId: null,
+            lostFolderId,
             duplicateFolderIds: others.filter((f) => f.id !== canonical.id).map((f) => f.id),
           }
         }
         await accounts.setFolder(accountId, current.id)
-        return { folderId: current.id, outcome: 'reused', lostFolderId: null, duplicateFolderIds: others.map((f) => f.id) }
+        return { folderId: current.id, outcome: 'reused', lostFolderId, duplicateFolderIds: others.map((f) => f.id) }
+      }
+      // Created here and never shown yet: not finding it does not mean it is gone, however long it takes.
+      const since = account.folderUnseenSince
+      if (!current && since !== undefined) {
+        const found = await drive.findAppFolders()
+        if (found.some((f) => f.id === account.folderId)) await accounts.setFolder(accountId, account.folderId)
+        else if (accounts.now() - since >= UNSEEN_MS) {
+          throw new AppFolderError('unconfirmed', { cause: new Error(`Folder ${account.folderId}, created at ${new Date(since).toISOString()}, was never shown`) })
+        }
+        return { folderId: account.folderId, outcome: 'reused', lostFolderId, duplicateFolderIds: [] }
       }
       // Deleted, trashed or no longer accessible: look for another one or create it.
       lostFolderId = account.folderId
@@ -123,7 +142,9 @@ export function createAppFolderService({ drive, accounts, withLock = originLock,
     const existing = await drive.findAppFolders()
     if (existing.length > 0) {
       const canonical = pickCanonicalFolder(existing)
-      await accounts.setFolder(accountId, canonical.id)
+      // Reading it by ID failed and searching found it: it was never lost.
+      if (canonical.id === account.folderId) lostFolderId = account.lostFolderId ?? null
+      await accounts.setFolder(accountId, canonical.id, lostFolderId)
       return {
         folderId: canonical.id,
         outcome: 'found',
@@ -136,6 +157,8 @@ export function createAppFolderService({ drive, accounts, withLock = originLock,
 
     // 3. Create it, then re-check: another device may have created one at the same moment.
     const created = await drive.createAppFolder()
+    // Before anything else that may fail: without its ID, the next attempt could create a second one.
+    await accounts.setFolder(accountId, created.id, lostFolderId, true)
     const after = (await drive.findAppFolders()).filter((f) => f.id !== created.id)
     const canonical = pickCanonicalFolder([created, ...after])
     let duplicates = after.filter((f) => f.id !== canonical.id).map((f) => f.id)
@@ -148,7 +171,10 @@ export function createAppFolderService({ drive, accounts, withLock = originLock,
         duplicates = [...duplicates, created.id]
       }
     }
-    await accounts.setFolder(accountId, canonical.id)
+    const isNew = canonical.id === created.id
+    // Shown already, as it nearly always is: from now on, not finding it means that it was lost.
+    if (!isNew) await accounts.setFolder(accountId, canonical.id, lostFolderId)
+    else if (await drive.getFile(created.id).catch(() => null)) await accounts.setFolder(accountId, created.id, lostFolderId)
     return {
       folderId: canonical.id,
       outcome: canonical.id === created.id ? 'created' : 'found',

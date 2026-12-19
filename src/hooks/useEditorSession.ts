@@ -50,6 +50,8 @@ export function useEditorSession({
   onSaveStateChange,
 }: Options): { handle: EditorHandle } {
   const boundId = useRef<string | null>(null)
+  /** How many notes the editor has opened: what was started for one note is not finished in another. */
+  const documents = useRef(0)
   const surfaceRef = useRef<EditorSurface | null>(null)
   /** Line breaks of the open note, restored when saving. */
   const eol = useRef<Eol>('\n')
@@ -234,6 +236,7 @@ export function useEditorSession({
     }
 
     boundId.current = nextId
+    documents.current++
     eol.current = detectEol(note?.content ?? '')
     if (note) baseContent.current.set(note.id, note.content)
     knownVersion.current = note?.localVersion ?? 0
@@ -285,6 +288,9 @@ export function useEditorSession({
     () => ({
       get surface() {
         return surfaceRef.current
+      },
+      get document() {
+        return documents.current
       },
       flush,
       hasUnsavedChanges,

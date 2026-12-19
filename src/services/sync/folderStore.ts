@@ -28,7 +28,7 @@ function remoteBase({ file, parentId }: RemoteFolder, known?: Folder) {
   }
 }
 
-const isSame = (a: Folder | undefined, b: Folder) => a !== undefined && (Object.keys(b) as (keyof Folder)[]).every((k) => a[k] === b[k])
+const isSame = (a: Folder | undefined, b: Folder) => a !== undefined && a.unseenSince === b.unseenSince && (Object.keys(b) as (keyof Folder)[]).every((k) => a[k] === b[k])
 
 /**
  * Local writes the sync engine makes about folders. The state to send is never
@@ -96,9 +96,10 @@ export function createFolderStore(database: DrivePadDatabase, now: () => number)
      * - `gone` (in the trash, deleted forever, let go of or moved out of DrivePad): the
      *   folder is deleted here too, even with pending changes. Its notes are
      *   handled by `settleNotes`, never deleted;
+     * - `seen`: folders that Drive did show (see `unseenSince`);
      * - the result is repaired into a valid tree (`repairHierarchy`).
      */
-    async applyRemote(accountId: string, live: readonly RemoteFolder[], gone: ReadonlySet<string>): Promise<void> {
+    async applyRemote(accountId: string, live: readonly RemoteFolder[], gone: ReadonlySet<string>, seen: Iterable<string> = []): Promise<void> {
       await rw(async () => {
         const { before, map } = await loadAll()
         for (const remote of live) {
@@ -118,6 +119,7 @@ export function createFolderStore(database: DrivePadDatabase, now: () => number)
           }
           Object.assign(folder, base)
         }
+        for (const id of seen) delete map.get(id)?.unseenSince
         for (const id of gone) {
           const folder = map.get(id)
           if (folder?.accountId === accountId) Object.assign(folder, { deletedAt: folder.deletedAt ?? now(), syncStatus: 'synced' })
@@ -173,12 +175,13 @@ export function createFolderStore(database: DrivePadDatabase, now: () => number)
     },
 
     /** Drive confirmed what was sent. Anything changed here meanwhile stays pending. */
-    async recordPushed(id: string, sent: SentFolder, file: DriveFile, inPlace: boolean): Promise<void> {
+    async recordPushed(id: string, sent: SentFolder, file: DriveFile, inPlace: boolean, created = false): Promise<void> {
       await rw(async () => {
         const folder = await database.folders.get(id)
         if (!folder) return
         const before = byId([{ ...folder }])
         Object.assign(folder, { driveFolderId: file.id, remoteVersion: file.version ?? null })
+        if (created) folder.unseenSince = now()
         // A change made in Drive at the same time is left for the next pull to find.
         if (file.name === sent.name || file.name === folder.remoteName) Object.assign(folder, { remoteName: file.name, syncedName: sent.name })
         if (inPlace) folder.syncedParentId = sent.parentId
@@ -186,6 +189,11 @@ export function createFolderStore(database: DrivePadDatabase, now: () => number)
         // Still something to send: a new change, not a retry.
         if (folder.syncStatus === 'pending') await enqueue(database, id, folder.deletedAt === null ? 'upsert' : 'delete', now(), 'folder')
       })
+    },
+
+    /** Drive showed the new folder: from now on, not finding it means that it is gone. */
+    async folderSeen(id: string): Promise<void> {
+      await database.folders.update(id, { unseenSince: undefined })
     },
 
     /** Deletion confirmed in Drive (or nothing was there). The tombstone stays. */
@@ -205,6 +213,7 @@ export function createFolderStore(database: DrivePadDatabase, now: () => number)
       for (const folder of map.values()) {
         if (folder.accountId !== accountId) continue
         Object.assign(folder, { driveFolderId: null, remoteName: null, remoteVersion: null, syncedName: null, syncedParentId: null })
+        delete folder.unseenSince
         if (folder.deletedAt !== null) folder.syncStatus = 'synced'
       }
       await save(before, map.values())

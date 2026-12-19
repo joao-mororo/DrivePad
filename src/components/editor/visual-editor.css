@@ -220,6 +220,42 @@
   border-radius: 4px;
   padding: 0.15em 0.5em;
 }
+/* Images kept by DrivePad: the width comes from assetWidget.ts, and these limits apply before and after they load. */
+.visual-editor .md-asset {
+  --md-image-height: 24rem;
+}
+.visual-editor .md-asset img,
+.visual-editor .md-asset-place {
+  box-sizing: border-box;
+  height: auto;
+  max-width: min(100%, var(--md-editor-width, 100vw) - 2rem);
+}
+.visual-editor .md-asset-place {
+  display: inline-block;
+  min-width: 3rem;
+  min-height: 1.5rem;
+  background: var(--md-surface);
+  border-radius: 4px;
+  vertical-align: bottom;
+}
+/* A selected image (clicked): outlined, with its actions next to it (assetActions.ts). */
+.visual-editor .md-asset {
+  cursor: pointer;
+}
+.visual-editor .md-asset-selected img,
+.visual-editor .md-asset-selected .md-asset-place {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.visual-editor .cm-editor:not(.cm-focused) .md-asset-selected img {
+  outline-color: transparent;
+}
+@media (min-width: 768px) {
+  .visual-editor .md-asset img,
+  .visual-editor .md-asset-place {
+    max-width: min(100%, var(--md-editor-width, 100vw) - 3rem);
+  }
+}
 
 .visual-editor .cm-tooltip:has(.md-link-tooltip),
 .visual-editor .cm-tooltip.md-link-tooltip {

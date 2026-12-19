@@ -27,8 +27,10 @@ export interface EditorSurface {
   undo(): void
   redo(): void
   selectAll(): void
-  /** Inserts text at the caret as if typed (undoable). */
-  insertText(text: string): void
+  /** Inserts text at the caret as if typed (undoable); at `at` instead, if given (where something was dropped). */
+  insertText(text: string, at?: number): void
+  /** Where in the text a point of the screen is; null when the editor cannot tell (the textarea). */
+  positionAt(x: number, y: number): number | null
   /** Selects a range and scrolls it into view without leaving focus on the editor. */
   revealRange(start: number, end: number): void
   /** Called after every change of the text, by the user or not. Returns the unsubscribe function. */
@@ -92,7 +94,11 @@ export function createTextareaSurface(textarea: HTMLTextAreaElement): EditorSurf
       textarea.focus()
       textarea.select()
     },
-    insertText: (text) => insertIntoTextarea(textarea, text),
+    insertText(text, at) {
+      if (at !== undefined) setSelection(at, at)
+      insertIntoTextarea(textarea, text)
+    },
+    positionAt: () => null,
     revealRange(start, end) {
       const active = document.activeElement as HTMLElement | null
       textarea.focus({ preventScroll: true })

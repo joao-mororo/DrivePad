@@ -94,6 +94,7 @@ O plano original desta seção foi substituído pela implementação descrita na
 - **Fase 2: Google.** Concluída: autenticação e pasta do DrivePad (seção 7), sincronização bidirecional, fila persistente, conflitos e versões guardadas (seção 8, banco versão 3).
 - **Fase 3: PWA.** Concluída: manifest, ícones próprios, precache do app shell, atualização controlada pelo usuário e instalação nativa. Detalhes em [PWA.md](PWA.md).
 - **Pastas.** Concluída: hierarquia local e no Drive (seção 10, banco versão 4).
+- **Imagens.** Em andamento: só a base local existe (seção 11, banco versão 5, **ainda não publicada**).
 - **Fase 4: refinamento.** Busca no conteúdo, histórico de revisões, limpeza de tombstones, testes de cenários de falha.
 
 ## 6. Decisões da Fase 1
@@ -217,6 +218,13 @@ Sem Web Locks, nada é enviado: erro temporário, sessão preservada. Erros temp
    - Se ela for uma duplicata **vazia** de uma pasta mais antiga, o app troca para a canônica (não apaga nada).
 2. Se o ID salvo sumiu ou está na lixeira, ele é reportado em `lostFolderId` e o app procura pastas com o marcador. Encontrando, **recupera** a canônica.
 3. Se nenhuma pasta existe, ele **cria** uma e lista de novo. Se outro dispositivo criou uma ao mesmo tempo, as duas escolhem a canônica (a mais antiga; empate pelo menor ID), e quem perdeu libera a *própria* pasta recém-criada, se não houver nada do app nela (nunca a exclui: seção 10.5).
+   - O ID é gravado logo depois da confirmação, antes de qualquer outra requisição.
+
+**Criação confirmada, pasta que não aparece.** Enquanto o Drive não mostrar a pasta nem por ID nem na busca, não se sabe se ela existe, e o app **nunca cria outra sozinho**, sem prazo. O ID e `folderUnseenSince` ficam gravados, e as notas continuam pendentes.
+   - Nas primeiras 24 h ela é usada pelo ID. Depois disso, a sincronização para com o erro `unconfirmed`, que explica a situação e pode ser tentado de novo. A pasta é consultada a cada execução, e tudo segue sozinho quando ela aparece.
+   - Isso vale para uma pasta que nunca apareceu. Uma que já foi vista e sumiu é uma perda (abaixo).
+   - A pasta `Assets` segue a mesma regra (seção 11.8).
+   - Se a **resposta** da criação se perder, não há ID para guardar: a tentativa seguinte procura a pasta pelo marcador e, se a busca ainda não a mostrar, cria outra, que depois é unida. Um ID reservado resolveria isso; falta confirmar no Drive real que ele vale para pastas (verificação 1.6 de `scripts/drive-check`).
 
 ### Duplicatas: o que é garantido e o que não é
 
@@ -225,6 +233,19 @@ O Drive não tem nomes únicos nem criação condicional. As defesas são:
 - **Mesmo dispositivo / várias abas:** lock por conta (`navigator.locks`). Duplicata impossível.
 - **Dispositivos diferentes:** regra canônica determinística e limpeza da pasta vazia perdedora. Convergem.
 - **Risco residual:** a busca do Drive tem consistência eventual. Se dois dispositivos criarem ao mesmo tempo e nenhum enxergar a pasta do outro na nova listagem, podem sobrar duas pastas. Na próxima conexão de cada dispositivo, a duplicata vazia é abandonada. Se as duas já tiverem arquivos, nada é apagado: os IDs extras são reportados em `duplicateFolderIds`, para o motor de sincronização unificar.
+
+### Perda da pasta
+
+A perda da pasta DrivePad nunca é tratada como exclusão das notas.
+
+- **Fica registrada.** Quem percebe a perda pode não ser quem a resolve: a conexão chama `ensure()` antes da sincronização. Por isso o ID antigo é gravado em `driveAccounts.lostFolderId`, junto com a pasta nova, e todo `ensure()` o informa até `relinkAfterFolderLoss()` apagá-lo, na mesma transação em que prepara o reenvio. Fechar o app no meio não perde o aviso.
+- **Durante a sincronização**, antes de aceitar que notas ou pastas sumiram, o motor confere se a própria pasta DrivePad continua lá (`assertRoot`). Se não, a execução para e a próxima resolve.
+- **Na lixeira por causa da pasta** (`explicitlyTrashed: false`) não é exclusão da nota. Se a nota está numa pasta DrivePad anterior, trocada por uma versão antiga do app que não deixou registro, ela é reenviada.
+- **Outro dispositivo já reenviou:** o arquivo dele é adotado. Se o texto não é o último que este dispositivo viu no Drive (`remoteMd5`, mantido na perda) nem o que ele tem agora, vira conflito, e nenhum dos dois é substituído.
+- **Conflitos pendentes** continuam pendentes, e a versão escolhida é enviada à pasta nova.
+- **Sem permissão para criar pasta** (seção 7.2) e sem outra para usar, há um erro e nada muda neste dispositivo.
+
+**União de pastas duplicadas** (`mergeDuplicate`): pastas, notas e a pasta `Assets` vão para a pasta em uso, sem sobrescrever nada. Se já existe uma `Assets`, os arquivos vão para ela. A duplicada vazia é liberada. Se só sobram cópias do que a outra já tem (a pasta voltou da lixeira depois de trocada), ela recebe o marcador `drivepad: 'replaced'` e deixa de ser usada, com as cópias dentro. Se sobra algo que não se reconhece como cópia, ela continua como está.
 
 ### Desconexão
 
@@ -271,7 +292,7 @@ Cada execução é para uma conta e roda sob o lock `drivepad:sync`, um único e
 0. **Recuperação:** itens da fila presos em `processing` (aba fechada no meio) voltam a `pending`. Notas `.md` registradas como texto por uma versão antiga são reconhecidas (seção 9.7).
 1. **Pasta:** `appFolder.ensure()`.
    - Se a pasta foi removida (`lostFolderId`), as notas da conta são **reenviadas** para a nova pasta. Não interpretamos isso como "apagar todas as notas".
-   - Pastas duplicadas com arquivos têm os arquivos movidos para a canônica.
+   - Pastas duplicadas são unidas à que está em uso (seção 7, "Perda da pasta").
 2. **Pull:** lê a árvore de pastas (seção 10.4), lista as notas de todas elas (inclusive na lixeira) e reconcilia cada arquivo com `appProperties.drivepadNoteId` (ver 8.5).
 3. **Push:** processa a fila. Cada operação é marcada `processing` e tem a tentativa contada **antes** de executar. Ela só sai da fila depois que o Drive confirma e a nota continua na versão enviada.
 4. **Erros:**
@@ -283,8 +304,20 @@ Cada execução é para uma conta e roda sob o lock `drivepad:sync`, um único e
 
 ### 8.4 Idempotência
 
-- **Criação:** o arquivo carrega `appProperties.drivepadNoteId`. Antes de criar, o motor procura esse ID na pasta. Se uma tentativa anterior criou o arquivo e caiu antes de gravar o ID, o arquivo é **adotado** em vez de duplicado.
-- **Atualização:** se o upload terminou mas a base não foi gravada, a próxima execução vê o remoto diferente da base, baixa, encontra o mesmo texto e só atualiza a base.
+- **Resposta perdida:** uma requisição sem resposta pode ter sido aplicada ou não, e o motor não supõe nenhuma das duas coisas. Antes de cada envio de texto ele grava na nota o que vai sair (`unconfirmed`: MD5, título, nome, pasta e `localVersion`). Se o Drive recusa o pedido (4xx), o registro é desfeito; quando uma base nova é gravada, todos são apagados.
+  - Se o arquivo remoto tem um desses textos, o envio tinha chegado: ele vira a base (`confirmEarlierUpload`) e a comparação de três vias segue normalmente, sem conflito com o próprio texto.
+  - Se tem outro texto, alguém mudou a nota depois. Sem alteração local desde o envio, o texto novo é baixado; com alteração local, abre-se um conflito com as duas versões.
+- **Criação:** o ID do arquivo é pedido ao Drive antes (`files.generateIds`) e gravado na nota (`reservedDriveId`). Toda nova tentativa usa o mesmo ID, e por isso nunca cria um segundo arquivo.
+  - Antes de tentar de novo, o motor lê o arquivo por esse ID, o que não depende da busca, que pode demorar a mostrar arquivos novos. Só depois procura por `appProperties.drivepadNoteId`.
+  - 409: o arquivo existe, embora a leitura ainda não o mostre. Nada é enviado; a operação espera e consulta de novo. 400: o ID não serve mais (arquivo apagado de vez), e a próxima tentativa usa outro.
+  - Um arquivo achado pela busca com um texto que este dispositivo não conhece nunca é substituído: abre-se um conflito. Se ele está na lixeira e vai ser restaurado, o texto que tinha é guardado em `noteRevisions`.
+- **Arquivo confirmado que ainda não aparece:** depois de criar um arquivo ou pasta, o motor o lê uma vez por ID. Enquanto o Drive não o mostrar (por ID ou na listagem), o 404 não significa nada: `unseen` fica na nota, `unseenSince` na pasta e `folderUnseenSince` na conta (pasta raiz).
+  - A nota mantém o ID reservado e o registro do envio, não é dada como excluída e não entra em conflito. Nada é criado de novo. Edições e exclusões feitas nesse meio tempo esperam na fila.
+  - A consulta se repete com espera progressiva (a mesma do backoff, até 1 h), e `retryAt` avisa o agendador.
+  - Uma pasta ainda invisível conta como estando onde foi criada, com as notas dentro.
+  - Basta aparecer uma vez: dali em diante, não achar o arquivo volta a significar que ele foi removido. Se não aparecer em 24 h (`UNSEEN_MS`), é dado como removido, com cópia do texto. Esse prazo **não vale para as pastas DrivePad e `Assets`** (seção 7).
+- **Atualização:** sem envio em dúvida, um remoto diferente da base é baixado; se o texto é o mesmo, só a base é atualizada.
+- **Exclusão de nota com criação em dúvida:** se o arquivo não aparece, a exclusão espera até 10 minutos depois do último envio antes de concluir que ele não existe. Se outro dispositivo mudou o texto, o conflito é `modified-after-delete`.
 - **Exclusão:** mandar para a lixeira um arquivo que já está na lixeira é um no-op.
 - **Escritas locais do motor:** são feitas em transação, condicionadas à `localVersion` observada. Se o usuário digitou no meio, a gravação é abandonada e refeita na próxima execução.
 
@@ -305,6 +338,11 @@ Cada execução é para uma conta e roda sob o lock `drivepad:sync`, um único e
 - A resolução (`services/sync/conflictResolution.ts`) é local e transacional. Ela move a base de três vias para a versão remota vista no conflito e enfileira o envio quando necessário.
   - Se o Drive mudar **de novo** antes do envio, o push detecta e abre um novo conflito; a escolha anterior nunca sobrescreve uma edição mais nova.
   - "Restaurar no Drive" esquece o `driveFileId` antigo. O push encontra o mesmo arquivo pelo `drivepadNoteId` e o tira da lixeira; se ele foi apagado de vez, cria outro com o mesmo ID de nota.
+- **Texto substituído por outra alteração** (`overwritten`): quem grava no Drive pode não ter visto o que havia lá (seção 8.8). Por isso a cópia é feita **no dispositivo que enviou o texto**, na mesma transação e antes de aceitar a versão que o substitui. `sentMd5` diz qual foi o último texto que este dispositivo pôs no Drive.
+  - Não há limite de tempo: o outro dispositivo pode ter continuado a escrever por horas.
+  - Não é feita se nada se perde (o texto novo só acrescenta, `keepsAllText`), se já existe uma cópia idêntica, ou num dispositivo que só recebeu o texto.
+  - Ao excluir, o motor compara o arquivo que foi para a lixeira com o que tinha verificado. Se era outro, guarda uma cópia também aqui.
+  - Uma edição gravada sobre um arquivo que acabou de ir para a lixeira abre um conflito `deleted-remotely`.
 - **Edição durante a sincronização:** se uma versão nova chega (sync ou outra aba) enquanto há digitação ainda não gravada na mesma nota, o texto na tela vence. A versão que chegou é guardada em `noteRevisions` (`replaced-while-editing`) antes de ser substituída, e o usuário é avisado. Assim nada é sobrescrito em silêncio.
 
 ### 8.6.1 Quando sincronizar (`services/sync/syncScheduler.ts`)
@@ -332,7 +370,15 @@ O agendador decide *quando* rodar o motor e não depende da interface:
 
 ### 8.8 Limitações (sem compare-and-swap no Drive)
 
-- Entre a verificação (`files.get`) e o upload, outro dispositivo pode gravar, e o último upload vence no Drive. A janela é de uma requisição. O Drive guarda revisões anteriores de arquivos binários/texto (cerca de 30 dias ou 100 revisões), por onde é possível recuperar. **Não prometemos eliminar essa corrida.**
+Os casos abaixo estão reproduzidos em `concurrencyLimits.test.ts`. A substituição **no Drive não está resolvida**; o que existe é a recuperação.
+
+- **Janela entre a verificação e a gravação.** O motor lê o arquivo por ID (`files.get`) e, em seguida, grava. Se outro dispositivo gravar entre as duas requisições, o último envio vence, sem conflito. O texto substituído fica em Versões guardadas **do dispositivo que o enviou**, a partir da próxima sincronização dele (seção 8.6). Ninguém é avisado na hora.
+- **Atualização abandonada que chega depois.** O navegador desiste de um envio, mas o Drive o aplica depois de outro mais novo. O texto antigo volta, e o mais novo fica em Versões guardadas de quem o enviou. Na **criação** isso não acontece: o ID reservado já está em uso, e o Drive recusa (409).
+- **Quando a cópia não existe.** Se o dispositivo que enviou o texto não voltar a sincronizar (dados apagados, aparelho perdido), ou se o texto foi enviado por uma versão do app anterior a esta proteção. Resta o histórico do Drive.
+- **Arquivo que já apareceu e deixa de aparecer por um momento.** É igual a um arquivo apagado de vez: a nota vai para a lixeira local com cópia (ou entra em conflito, se foi editada) e volta quando ele reaparece. Falta medir se o Drive real chega a fazer isso.
+- **Escrita condicional.** A documentação da v3 não oferece `If-Match` nem outro parâmetro de condição em `files.update` (a v2 tinha `etag`; na v3 o campo não existe). Não usar sem comprovar que o Drive aplica a condição.
+- **Recuperação.** O Drive guarda as versões anteriores de um arquivo, em geral por 30 dias ou até 100 versões; elas podem ser consultadas pelo site, em "Gerenciar versões". Pela API, a documentação só permite **baixar** versões marcadas como "manter para sempre", então o app não conta com isso.
+- **Teste com o Drive real.** `npx vite --config scripts/drive-check/vite.config.ts` abre uma página (`http://localhost:5173`) que usa o cliente e o motor do app numa pasta própria de uma conta de teste. Ela mede tudo o que acima depende do Drive. Com `?ensaio`, roda contra um Drive em memória, o que só mostra que a página funciona. Os resultados ficam em `node_modules/.drive-check/results.jsonl`, sem tokens nem e-mail.
 - Editar a mesma nota em duas abas do mesmo navegador continua sendo "última gravação local vence" (R7). A versão substituída fica em Versões guardadas quando a aba que gravou tinha digitação pendente.
 - O token do Google fica só em memória (sem refresh token em SPA) e não é renovado automaticamente. Depois de recarregar a página, de um descarte da aba pelo navegador ou de o sistema encerrar o PWA, e também ao fim da validade do token (cerca de 1 h), a sincronização espera um clique para renovar. A edição local não é afetada.
 - Arquivos movidos para fora da pasta DrivePad, ou para uma subpasta criada à mão (invisível para o app), são tratados como removidos (conflito se houver alteração local; caso contrário, a nota vira tombstone com cópia guardada).
@@ -393,7 +439,7 @@ Com os outros, abrir uma nota já geraria alterações, envios e conflitos falso
 
 - O conteúdo do Drive não é confiável. Nada do documento passa por `innerHTML`: os widgets usam a API do DOM e `textContent`. **HTML no documento aparece como texto** e nunca é interpretado, por isso não há sanitizador.
 - `links.ts` só abre `http`, `https`, `mailto` e `tel`, com `noopener`, e só por ação deliberada (Ctrl+clique ou o botão do balão).
-- Imagens só carregam por `https`, sem `referrer`. As demais viram um rótulo. Abrir uma nota com imagem remota ainda revela o endereço IP ao servidor da imagem.
+- Imagens externas só carregam por `https`, sem `referrer`. As demais viram um rótulo, exceto as guardadas pelo DrivePad (§11.6). Abrir uma nota com imagem remota ainda revela o endereço IP ao servidor da imagem.
 
 ### 9.6 Limitações
 
@@ -504,3 +550,268 @@ Em vez disso, a pasta é **liberada**: só o marcador privado muda (`drivepad: '
 - O Drive não tem escrita condicional. Dois dispositivos mudando a mesma pasta no mesmo instante podem levar mais de uma sincronização para concordar. Não é uma consistência instantânea.
 - Uma nota em conflito dentro de uma pasta excluída segura a remoção da pasta no Drive até o conflito ser resolvido.
 - O nome das notas continua único no app inteiro, não por pasta.
+
+## 11. Imagens (em andamento)
+
+**O que existe:** tabelas locais, validação de arquivos, repositório, leitura das referências no Markdown, ajuste da busca, **exibição** nos dois modos de edição (§11.6), **sincronização** com o Drive (§11.8), **inserção** pela interface: escolher, colar e soltar, descrição e remoção no modo visual (§11.9), e **otimização automática** das imagens novas (§11.10).
+
+**O que não existe:** limpeza de imagens sem uso (nem no dispositivo, nem no Drive), redimensionar pela interface e inserir em anotações `.txt`.
+
+### 11.1 Modelo (banco versão 5)
+
+| Tabela | Chave e índices | Conteúdo |
+|---|---|---|
+| `assets` | `id`, `sha256` | `mime`, `size`, `width`, `height`, `sha256`, `originalName`, `createdAt`, `lastUsedAt` |
+| `assetBlobs` | `id` (o mesmo de `assets`) | `blob` |
+| `assetFiles` | `[accountId+assetId]`, `assetId` | `driveFileId`, `reservedDriveId`, `status`, `retryCount`, `nextAttemptAt`, `lastError` |
+
+- **Imagens são imutáveis.** Um ID representa sempre os mesmos bytes. Substituir uma imagem é criar outra.
+- **Os bytes ficam numa tabela própria**, para que listar imagens nunca os carregue.
+- **`assetFiles` é por conta.** A mesma imagem pode estar em várias contas ou em nenhuma. Só a sincronização de imagens escreve nela (§11.8).
+- **Imagens não entram na `syncQueue`.** Versões anteriores tratam todo item que não é pasta como nota e apagariam os das imagens (`cleanupOrphans`).
+- `width` e `height` são as dimensões **exibidas**, já com a rotação EXIF dos JPEG.
+
+### 11.2 Migração 4 → 5
+
+- Só cria tabelas. Não há função de migração, e nenhum registro existente é lido ou gravado. Se falhar, o navegador desfaz tudo e o banco continua na versão 4.
+- **Aba antiga aberta:** o Dexie fecha a conexão dela ao receber `versionchange`, depois de terminar as gravações em andamento, e a reabre no próximo uso. Ela continua gravando.
+- **Aba que não solta o banco** (evento `blocked`): `databaseStatus.ts` acompanha a abertura e `DatabaseNotice` pede "Feche as outras abas do DrivePad para continuar a atualização.". Nada é forçado, e a atualização segue sozinha quando a aba é fechada.
+- O código da versão 4 abre e grava num banco já na versão 5, sem tocar nas tabelas novas.
+
+### 11.3 Validação (`features/assets/`)
+
+- `validateImage()` é a única entrada. Aceita PNG, JPEG, WebP e GIF. Os limites ficam em `assetLimits.ts`: 10 MB, 50 megapixels e 16.384 pixels de lado.
+- **O formato vem dos bytes.** Extensão e `File.type` não são usados: um PNG chamado `.jpg` é aceito e registrado como PNG, e uma página chamada `.png` é recusada. SVG é recusado com mensagem própria.
+- `imageFormats.ts` percorre a estrutura do arquivo até o fim **sem decodificar pixels**, então as dimensões são conhecidas antes de qualquer memória ser reservada para elas.
+- O que é guardado é uma cópia em memória dos bytes verificados, sem alteração. Os metadados do arquivo, inclusive a localização das fotos, são mantidos.
+- **Limitação:** só o PNG tem verificação interna (CRC). Num JPEG, WebP ou GIF, um dano no meio dos pixels que não quebre a estrutura passa, e aparece como defeito na imagem.
+
+### 11.4 Repositório (`services/storage/assetsRepository.ts`)
+
+- Metadados e bytes são gravados e removidos na mesma transação. As notas nunca participam da gravação: uma imagem que não cabe não impede uma nota de ser salva.
+- A mesma imagem (SHA-256, tamanho e formato iguais) reaproveita o asset existente, mesmo com duas abas ao mesmo tempo.
+- `AssetStorageError` informa `quota` ou `failed`. O Dexie pode relatar falta de espaço como `AbortError`, com a causa em `inner`: `isQuotaError()` procura por ela.
+- `removeUnused()` recusa remover uma imagem citada em qualquer nota (inclusive excluídas e os dois lados de um conflito), em cópias de recuperação ou vinculada a uma conta. **Nada a chama: não há limpeza automática.**
+
+### 11.5 Referências no Markdown
+
+```md
+![Descrição](drivepad-asset:<uuid>#w=400)
+```
+
+- `#w=` é a largura de exibição em pixels, opcional, de 1 a 4096. Nunca altera o arquivo. Uma largura inválida, ou outra opção depois do `#`, é ignorada: a imagem continua sendo aquela, para não parecer sem uso.
+- `findAssetReferences()` só lê, e devolve as posições no texto. Ignora o que está em código (crases, blocos cercados e blocos recuados com 4 espaços ou tab), em blocos e comentários HTML e referências em mais de uma linha. Não usa o analisador do editor visual, que só é carregado com ele; os testes comparam os dois.
+- `blockReader()` acompanha, linha a linha, em que citações e itens de lista o texto está, pelas mesmas regras do analisador do editor visual (inclusive onde ele se afasta do CommonMark), para que os dois modos mostrem as mesmas imagens:
+  - uma cerca termina com a citação ou o item em que foi aberta, fechada ou não, e só é fechada por outra no mesmo lugar;
+  - o recuo é contado a partir do texto do item ou da citação; logo depois de um parágrafo, uma linha recuada o continua e não é código;
+  - num bloco HTML não há Markdown, nem cercas. `HTML_BLOCKS` tem as sete formas de começar um e onde cada uma termina. `<div>` e semelhantes vão até uma linha vazia, e não até `</div>`. Uma tag qualquer sozinha na linha só começa um bloco se não continuar um parágrafo. O resto é HTML em linha, e as imagens ao redor valem;
+  - um comentário no meio de um parágrafo vai até o primeiro `-->` do mesmo parágrafo; sem ele, é texto. Entre comentário e crases, vale o que abre primeiro;
+  - numa tabela, cada célula é lida à parte: o que abre numa célula não fecha em outra. Só o necessário para isso é interpretado (a segunda linha faz a tabela, e `|` não escapado separa as células).
+- **Diferenças conhecidas** (construções que o leitor não interpreta): uma referência dentro de um atributo de tag no meio de um parágrafo, ou do título de uma definição de link (`[a]: …`), entra na faixa, mas não aparece no modo visual, assim como uma imagem de tabela com `|` sem escape na descrição; crases dentro de `<endereço>` são lidas como código e deixam a imagem fora da faixa.
+- **Busca:** nas notas Markdown, o endereço e a largura são trocados por espaços antes da busca (`searchableContent`). A descrição continua pesquisável, e as posições no texto não mudam.
+- **Fora do DrivePad** a referência não abre: o arquivo `.md` baixado, ou aberto em outro programa, mostra só a descrição. Versões anteriores do app mostram o rótulo e preservam o texto.
+
+### 11.6 Exibição
+
+- `assetImages` (`features/assets/assetImages.ts`) é a única origem das imagens na tela, para os dois modos. Cada imagem é lida uma vez e tem um só endereço `blob:`, por mais vezes que apareça. Quem mostra uma imagem chama `use()`, e 2 s depois de o último sair o endereço é revogado. A espera evita reler ao rolar, editar ou trocar de modo.
+- As imagens que aparecem juntas são procuradas numa só consulta aos metadados.
+- **Estados:** `loading`, `ready`, `unavailable` (não está neste dispositivo, ou a leitura falhou) e `invalid` (está, mas não pode ser exibida). Depois de 15 s sem resposta do banco, `loading` vira `unavailable`. Uma imagem indisponível é procurada de novo quando volta a ser aberta.
+- **Como se detecta uma imagem inválida:** o evento `error`, um `load` com largura 0 (o Firefox faz isso) ou um tamanho em bytes diferente do registrado (o Chromium aceita um PNG cortado e não desenha nada). Um dano que mantém o tamanho e ainda deixa o navegador desenhar algo aparece como defeito na imagem.
+- **Modo visual:** `assetWidget.ts` substitui a referência, só na parte visível do documento. A largura é a menor entre a original (ou `#w=`), a do editor e a que resulta em 24rem de altura. O espaço é reservado com as dimensões guardadas e, ao carregar, vale a proporção da própria imagem. O balão e o diálogo de links não se aplicam a estas imagens.
+- **Modo tradicional:** `AssetStrip` fica abaixo do `textarea` e mostra uma miniatura por referência, com a linha e a descrição. Só as miniaturas à vista são lidas. Um clique leva o cursor à referência, procurada no texto daquele instante.
+- Imagens externas seguem o caminho de antes (`ImageWidget`): não são guardadas e não aparecem na faixa.
+
+### 11.7 Pendências
+
+**Antes de publicar a versão 5**
+- Testar num iPhone: guardar e reabrir imagens após fechar o Safari e no app instalado, falta de espaço, memória e a migração com uma aba suspensa em segundo plano.
+
+**Da sincronização (§11.8)**
+- Validar no Drive real com `scripts/drive-check`, seção 5 (5.1 a 5.8 automáticas, 5.9 manual): ID reservado no upload resumable, `Location` e `Range` legíveis no navegador, `sha256Checksum` na resposta, onde o Drive recusa um ID em uso, retomada com a aba aberta, resposta perdida e aba fechada. Até lá, tudo isso foi testado só no Drive simulado e contra um Google simulado. **Se `Range` não for legível, nenhuma imagem maior que 2 MB é enviada** (o envio para com "não avança"): a 5.2 mostra isso.
+- Ainda não verificado no Drive real: restaurar da lixeira movendo de pasta.
+- Uma versão anterior aberta no mesmo dispositivo não conhece `assetFiles` nem a pasta `Assets`: não envia imagens, mas também não as atrapalha.
+- Limpeza de imagens órfãs (no dispositivo e no Drive): etapa futura. Nada é apagado automaticamente.
+- A limitação de texto da §8.8 (atualização abandonada que chega depois) continua pendente e independente das imagens.
+
+### 11.8 Sincronização (`services/assets/`)
+
+**Separada das notas.** Motor (`assetSyncEngine.ts`), registros (`assetSyncStore.ts`, tabela `assetFiles`) e agendador (`assetScheduler.ts`) próprios. A trava é `drivepad:assets`, e nunca `drivepad:sync`: uma nota nunca espera por uma imagem, e nenhuma falha de imagem (envio, download, cota, autorização) para a sincronização de notas. A `syncQueue` não é usada, e o motor de notas não foi alterado. As operações de imagem do Drive ficam em `AssetDriveApi`, fora da `DriveApi` das notas.
+
+**No Drive.** Pasta `Assets` dentro da pasta DrivePad, marcada com `drivepad: 'assets-folder'`. Cada imagem é **um arquivo novo**, nunca atualizado: nome `<uuid>.<formato>`, `appProperties` `drivepadAssetId` e `drivepadSha256`. O app não apaga, não substitui e não sobrescreve arquivos de imagem.
+
+**Pasta `Assets`** (mesmas proteções da pasta DrivePad, §7):
+- O ID é reservado (`generateIds`) e gravado antes da criação. Uma resposta perdida é repetida com o mesmo ID: 409 quer dizer que ela existe.
+- Criada e ainda não mostrada: é usada pelo ID e **nunca criada de novo**. As outras pastas `Assets` que o Drive já mostra são consideradas junto com ela, para que nenhuma imagem pareça ausente. Depois de 24 h sem aparecer, passa a ser só origem para restaurar, se houver outra; se não houver, a sincronização de imagens para com um erro que explica isso.
+- Com mais de uma (dois dispositivos ao mesmo tempo), as imagens novas vão para a mais antiga, e os arquivos de todas são considerados: um arquivo numa pasta duplicada é baixado e adotado de lá, sem ser movido nem reenviado. Nenhuma é apagada, e elas **não são unidas**. Se a mais antiga for para a lixeira, outra que exista passa a ser usada, sem criar uma nova. Limite: só as 10 pastas perdidas mais recentes continuam como origem.
+- Uma pasta na lixeira, ou que ficou numa pasta DrivePad substituída, é perdida: cria-se outra, e a antiga continua como origem para restaurar imagens.
+- Fica gravada em `driveAccounts.assetsFolder`, preservada ao reconectar.
+
+**Registros (`assetFiles`, por conta).** Estados `pending`, `uploading`, `synced`, `failed` e `missing`. São reconstruídos a cada execução a partir das referências `drivepad-asset:` das notas Markdown da conta (não excluídas, e os dois lados dos conflitos) e dos arquivos encontrados no Drive. Perder a tabela não faz nada ser enviado ou baixado de novo. A URL de uma sessão resumable **nunca** é gravada.
+
+**Envio** (a imagem está aqui e não no Drive):
+1. Confere os bytes locais (tamanho e SHA-256). Bytes danificados nunca são enviados (`failed`, `local-damaged`).
+2. Se o Drive já tem um arquivo com o mesmo UUID, tamanho e SHA-256, ele é adotado; se está na lixeira, é restaurado.
+3. Cota: `about.storageQuota`. Sempre ficam 10 MB livres para as notas; sem espaço, a imagem espera (`drive-quota`), e as outras do mesmo envio nem tentam.
+4. Reserva um ID e o grava. **Toda repetição consulta esse ID primeiro**: se o arquivo existe e confere (UUID, tamanho, SHA-256 calculado pelo Drive), está sincronizado. Se existe com outros bytes, fica como está, a inconsistência é registrada e outro ID é usado.
+5. Upload resumable em partes de 2 MB, cada uma com prazo (2 min). Se uma parte é cortada, o Drive é consultado (`Content-Range: bytes */total`) e o envio continua de onde parou. Se o endereço deixa de valer, volta ao passo 4. Um 409 (ao iniciar, ou na última parte, se for lá que o Drive confere o ID) quer dizer que o arquivo existe e ainda não aparece: espera.
+   - **Aba aberta:** o endereço do envio fica **só na memória da aba**, por conta e imagem. Se a rede cai por mais tempo e a execução termina, a seguinte (na mesma aba) consulta o ID reservado, pergunta ao Drive quanto ele já tem e continua do byte certo, na mesma sessão. Outra conta nunca usa esse endereço.
+   - **Aba fechada:** o endereço se perde, porque nunca é gravado. O registro volta a `pending` com o mesmo ID reservado; a próxima execução consulta esse ID e, se o arquivo não existe, faz um envio novo desde o primeiro byte, com o mesmo ID. Duplicar é impossível (o Drive não aceita dois arquivos com um ID) e nada é sobrescrito (uma criação com ID em uso é recusada com 409).
+6. Só é `synced` quando o `sha256Checksum` do Drive é o da imagem.
+
+**Download** (a nota está aqui e a imagem não):
+- Antes de baixar: o `sha256Checksum` do arquivo tem de ser o declarado nas `appProperties`, e o tamanho no máximo 10 MB. Dois arquivos válidos com o mesmo UUID e bytes diferentes: **nenhum é escolhido** (`failed`, `divergent`), e os dois ficam registrados.
+- Dois dispositivos podem enviar a mesma imagem, cada um com seu ID: ficam dois arquivos com os mesmos bytes, e vale o mais antigo (o registrado, se ainda serve). `driveFileId` é o arquivo que **este** dispositivo adotou.
+- Na lixeira, ou numa pasta perdida: restaurado (movido para a `Assets` em uso) antes de baixar.
+- Antes de gravar, confere o espaço local (`navigator.storage.estimate`, 50 MB de folga), e depois o tamanho, o SHA-256 e `validateImage`. Uma imagem inválida não é gravada.
+- Grava com o mesmo UUID (`assetsRepository.storeAs`). Outros bytes já guardados com esse UUID nunca são substituídos.
+- Download cortado: nada é gravado, e tenta de novo.
+
+**Não encontrada no Drive.**
+- Com cópia aqui: é reenviada, com um ID novo.
+- Sem cópia: `missing`. Pode ser só que a nota chegou antes da imagem. Por isso é procurada de novo com espera progressiva (até 8 tentativas) e, depois disso, quando aparece na tela ou quando chegam notas.
+- Uma nota que chega antes da imagem mostra "indisponível neste dispositivo". Quando a imagem chega, a tela a mostra sozinha (`assetImages.refresh`, também nas outras abas, por `BroadcastChannel`).
+
+**Arquivos removidos do Drive** (imagens que estão aqui e já foram sincronizadas):
+- Toda execução que lista os arquivos de imagens, por qualquer motivo, confere essas imagens na mesma listagem, sem requisição a mais.
+- Sem isso, uma conferência só para isso é feita 24 h depois da última listagem: o resultado ocioso informa essa hora (`retryAt`) e o agendador acorda nela. Ela não depende de notas.
+- A conferência custa uma leitura da pasta `Assets` e duas listagens (a pasta DrivePad e as imagens), seja qual for o número de imagens.
+- Um arquivo que a listagem não mostra é lido pelo ID antes de ser reenviado, porque uma listagem atrasa e um arquivo recém-enviado não pode ser enviado duas vezes.
+- Sem nenhuma imagem deste dispositivo no Drive, nunca acontece.
+
+**Quando roda.**
+- Depois de cada sincronização de notas, e quando uma imagem na tela não está aqui (300 ms, para juntar as de uma nota).
+- Quando a rede volta, quando vence a espera de uma nova tentativa, e quando vence a conferência diária.
+- Sem nada pendente, a execução só lê o banco local e **não faz requisição nenhuma**.
+
+**Ordem.** Uma transferência por vez:
+1. imagens na tela;
+2. envios;
+3. downloads das 20 notas alteradas mais recentemente;
+4. os demais.
+
+**Rede.**
+- Downloads que não são para a tela só acontecem em Wi-Fi ou cabo.
+- Se o navegador não informa a rede (Firefox e Safari não informam), celular e tablet (ponteiro principal de toque) são tratados como em dados móveis, e computador não.
+- Em **Configurações → Armazenamento**, o usuário pode autorizar dados móveis.
+- Imagens na tela sempre são baixadas.
+
+**Falhas.**
+- Rede, 5xx e 429: espera progressiva (até 1 h), e a execução para.
+- Token perdido: para, a imagem volta a `pending` sem contar tentativa, e `needs-auth` não é marcado aqui (as notas fazem isso).
+- Outras recusas: espera progressiva e, depois de 8 tentativas, `failed`. Uma imagem com `failed` é procurada de novo quando aparece na tela.
+- `lastError` e `mismatches` (até 20 arquivos inconsistentes por imagem, com tamanho e SHA-256) ficam no registro para diagnóstico. Inconsistências também vão para o console.
+
+**Troca de conta.**
+- O agendador aborta a requisição em andamento.
+- O cliente do Drive de cada execução confere, logo antes de cada requisição, se a conta ainda é a conectada, e recusa enviar se não for.
+- Toda escrita local leva a conta da execução. Um resultado cancelado é descartado (os bytes baixados não são gravados), e o registro da conta antiga volta a `pending`.
+
+**Várias abas:** a trava `drivepad:assets` (Web Locks) deixa uma execução por vez. Um envio interrompido por uma aba fechada volta a `pending` na execução seguinte, com o mesmo ID reservado. O endereço de um envio é da aba que o começou: outra aba começa um envio novo com o mesmo ID.
+
+### 11.9 Inserção pela interface
+
+Três caminhos, um só fluxo (`components/editor/useImageInsertion.ts` → `features/assets/insertImages.ts`):
+
+1. **Guardar.** Cada arquivo, um por vez, passa por `validateImage` e `assetsRepository.create`. A mesma imagem (SHA-256, tamanho e tipo) reaproveita o asset existente. Um arquivo recusado não impede os outros; cada recusa vira uma mensagem curta com o nome do arquivo. Um arquivo que o navegador diz não ser imagem (vídeo, PDF) nem é lido.
+2. **Conferir.** Antes de tocar no texto, o editor confere se ainda mostra o mesmo documento (`EditorHandle.document`, que muda a cada anotação carregada, mas não na troca de modo). Se outra anotação foi aberta, ou a anotação foi apagada, ou a conta mudou, nada é inserido em lugar nenhum e um aviso diz isso. As imagens guardadas ficam no dispositivo, sem referência, como qualquer imagem removida.
+3. **Inserir.** `surface.insertText` coloca as referências como se fossem digitadas (desfazível, salvas pelo autosave), uma por linha, acrescentando quebras de linha só onde faltam. Uma seleção é substituída. Depois, `assetImages.refresh` mostra a imagem caso ela estivesse marcada como indisponível.
+
+Nenhum componente envia nada ao Drive. A sincronização de imagens (§11.8) acha as referências novas sozinha, depois da sincronização das anotações. Offline, tudo funciona localmente, e o envio acontece quando a conexão volta.
+
+**Os caminhos**
+- **Escolher:** botão "Inserir imagem" (só modo tradicional, ao lado do título), item "Imagem…" no menu "+" da barra do modo visual e "Editar → Inserir imagem…". Usa um `<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple>`, que no celular abre o seletor nativo. Nenhuma permissão é pedida.
+- **Colar (Ctrl+V):** só quando a área de transferência traz arquivos de imagem **e nenhum texto**. Planilhas e editores de texto põem uma imagem do que foi copiado junto do texto, e o texto é o que o usuário quer. Sem imagem, a colagem é a do editor, como sempre.
+- **Soltar:** só arrastes de arquivos (`types` contém `Files`). Mover texto dentro do editor não é interceptado. Enquanto o arquivo está sobre o editor, aparece um contorno tracejado discreto, "Solte para inserir". No modo visual, a imagem vai para o ponto onde foi solta (`view.posAtCoords`); no tradicional, para o cursor (o textarea não informa a posição de um ponto). Arquivos soltos nunca chegam ao editor: sem isso, o navegador inseriria o nome ou os bytes.
+
+Os eventos são capturados num elemento em volta do editor (fase de captura), antes do CodeMirror e do textarea. Em anotações `.txt`, soltar uma imagem mostra "Imagens só podem ser inseridas em anotações Markdown." e não insere nada; colar texto continua normal.
+
+**No modo visual**, um clique na imagem a seleciona inteira, com contorno, e mostra "Descrição", "Abrir" e "Remover" (`editor/visual/assetActions.ts`):
+- **Descrição** abre um diálogo. Muda só o texto entre colchetes (com `\`, `[` e `]` escapados e numa linha só). A descrição é opcional.
+- **Abrir** mostra o arquivo guardado numa aba nova (`blob:` revogado depois de 60 s). Se a imagem não está neste dispositivo, aparece um aviso.
+- **Remover** tira a referência, e a linha quando a imagem estava sozinha nela. A imagem continua no dispositivo e no Drive; Ctrl+Z a traz de volta.
+
+Delete e Backspace também removem a imagem selecionada, como qualquer texto. As imagens já mantêm a proporção (§11.6).
+
+**No modo tradicional**, a referência aparece no texto, com a sintaxe. A faixa de miniaturas continua igual: um clique leva à referência. Descrição e remoção são edições do próprio texto.
+
+**Mensagens** (curtas, em português): formato não aceito, arquivo grande demais, imagem corrompida, sem espaço no dispositivo, falha ao guardar, anotação trocada ou apagada antes de terminar. "Guardando a imagem…" só aparece se demorar mais de 0,4 s.
+
+### 11.10 Otimização automática (`features/assets/imageOptimization.ts`)
+
+Toda imagem nova é otimizada antes de ser guardada, no navegador, sem enviar nada a lugar nenhum. As imagens já guardadas não são reprocessadas. A otimização acontece entre `validateImage` e `assetsRepository.create` (`storeImages`). O asset guardado, com seu SHA-256, tamanho, tipo e dimensões, é o da versão otimizada, e é ela que a sincronização envia e o Drive confere. Nada mudou no banco (sem migração), na fila ou no protocolo de envio.
+
+**Por que não uma biblioteca.** Foram lidas as versões atuais (código, não só o README):
+- `compresso.js` 1.0.3: núcleo pequeno, com worker. Porém:
+  - para nunca ficar maior que o original, baixa a qualidade em busca binária até 0,1;
+  - sem WebP (Safari), converte para JPEG com fundo branco, perdendo a transparência;
+  - achata GIF, APNG e WebP animado;
+  - traz um import opcional de `heic-to` (3 MB);
+  - é muito nova (1.0.x, 2026).
+- `browser-image-compression` 2.0.2:
+  - o worker baixa o próprio script de `cdn.jsdelivr.net` por padrão, o que quebra offline e contraria "nada externo";
+  - sem versão desde março de 2023;
+  - também reduz qualidade e dimensões em laço até um tamanho-alvo.
+- `compressorjs` 1.4.0:
+  - só roda na página (sem worker);
+  - converte PNG acima de 5 MB para JPEG por padrão (perde transparência).
+
+Nenhuma confere o resultado (assinatura, decodificação, dimensões). O trabalho de fato são poucas chamadas nativas (`createImageBitmap`, `drawImage`, `convertToBlob`/`toBlob`): os codificadores são os do navegador, e a camada própria cuida só de decidir e conferir. Nenhuma dependência foi adicionada.
+
+**Onde roda.** Num Web Worker com `OffscreenCanvas` (Chrome, Edge, Firefox 105+, Safari 16.4+); sem ele, na página. O worker:
+- nasce na primeira imagem e é encerrado após 15 s ocioso;
+- é encerrado se não responder em 60 s ou morrer (falta de memória);
+- se não puder nem iniciar, a página faz o trabalho.
+
+O worker (3,8 kB) e o codec (4,9 kB) são carregados sob demanda e entram no precache do PWA.
+
+**Decisão** (`planOptimization`; todos os parâmetros em `IMAGE_OPTIMIZATION`):
+- **Lado maior:** no máximo 2560 px, nunca ampliado, com a proporção mantida. O redesenho é por metades sucessivas e depois o passo final, com `imageSmoothingQuality: 'high'`.
+- **Mantidos como estão:**
+  - GIF, sempre;
+  - qualquer imagem animada (APNG com `acTL`, WebP com `ANIM`/`ANMF`);
+  - JPEG com rotação EXIF num navegador que não a aplica. Isso é detectado na hora, decodificando um JPEG 6×4 marcado como girado.
+- **Com WebP:**
+  - JPEG e WebP viram WebP com qualidade 0,85;
+  - PNG vira WebP sem perdas, quando o navegador o escreve. O Chrome não escreve (pedir qualidade 1 dá WebP com perdas), e isso é conferido pelo chunk `VP8L`. Senão, vira WebP com qualidade 0,9. O WebP mantém a transparência.
+- **Sem WebP (Safari):**
+  - JPEG vira JPEG com qualidade 0,85;
+  - PNG vira PNG menor, só se precisou reduzir, e nunca JPEG (texto e bordas);
+  - WebP vira JPEG só se nenhum pixel for transparente; senão, PNG.
+- **Critério de ganho:** a versão nova só substitui o original se for pelo menos 10% menor. Caso contrário, o original é guardado, byte a byte.
+
+**Conferência antes de largar o original.** A versão nova passa por `validateImage` (assinatura, estrutura, limites, SHA-256). Também precisa:
+- ser do tipo pedido;
+- ter exatamente as dimensões planejadas;
+- não ser animada;
+- ser decodificada de novo pelo navegador, com as mesmas dimensões.
+
+Qualquer erro mantém o original válido: falta de `createImageBitmap` ou canvas, memória, codificação, worker, um codificador que devolve outro formato (o Safari devolve PNG quando se pede WebP) ou um arquivo incompleto.
+
+**Reaproveitamento.** Se os bytes originais já estão guardados (uma imagem anterior a esta otimização, ou mantida como era), esse asset é reaproveitado sem redesenhar. A mesma imagem otimizada duas vezes dá os mesmos bytes, o que foi conferido no Chrome e no Edge, e cai no mesmo asset pelo SHA-256.
+
+**Troca de anotação ou conta durante a otimização:** `storeImages` pergunta de novo antes de guardar. Se a anotação mudou, nada é guardado nem inserido, e um aviso diz isso.
+
+**Medições** (Chrome 159 e Edge 159, Windows, mesmos resultados). A qualidade é medida em PSNR contra o original reduzido pelo próprio navegador, com cada pixel composto sobre branco e sobre preto.
+
+| Imagem real | Original | Guardado | Redução | PSNR |
+|---|---|---|---|---|
+| Foto 3840×2400 (JPEG) | 1.602.752 B | WebP 2560×1600, 127.144 B | 92,1% | 42,2 dB |
+| Foto 3840×2160 (JPEG) | 1.033.330 B | WebP 2560×1440, 59.030 B | 94,3% | 46,6 dB |
+| Foto 3840×2400 (JPEG) | 826.734 B | WebP 2560×1600, 38.310 B | 95,4% | 46,7 dB |
+| Foto 1920×1200 (JPEG) | 542.091 B | WebP 1920×1200, 102.504 B | 81,1% | 39,8 dB |
+| Foto com EXIF 6 (1200×1920 exibida) | 542.127 B | WebP 1200×1920, 99.000 B | 81,7% | 39,8 dB |
+| 16000×3000 (JPEG, no limite de lado) | 2.848.530 B | WebP 2560×480, 85.152 B | 97,0% | 38,4 dB |
+| 8660×5770 (JPEG, 50 MP) | 2.383.559 B | WebP 2560×1706, 133.402 B | 94,4% | 43,2 dB |
+| PNG transparente 1536×1536 | 2.369.253 B | WebP 1536×1536, 494.582 B | 79,1% | 43,9 dB, alfa idêntico |
+| Captura de tela com texto 1920×1080 (PNG) | 145.600 B | mantida | 0% | (WebP seria 212 a 250 kB) |
+| Captura de tela com texto 2880×1800 (PNG) | 443.722 B | mantida | 0% | (WebP 0,9 a 2560 px: 407 kB) |
+| GIF animado 576×324, 150 quadros | 814.995 B | mantido, mesmos bytes | 0% | |
+| GIF animado 400×216, 412 quadros | 1.290.277 B | mantido, mesmos bytes | 0% | |
+
+Na página, nenhuma tarefa longa (>50 ms) durante a otimização: o trabalho fica no worker. Uma foto de 50 MP leva cerca de 3 s.
+
+**Limitações conhecidas**
+- Capturas de tela com texto costumam ficar como PNG, inclusive acima de 2560 px: o WebP com perdas sai maior, e o Chrome não escreve WebP sem perdas.
+- O redesenho converte as cores para sRGB e descarta EXIF e perfil ICC. Fotos em Display P3 (iPhone) podem perder um pouco de saturação nos extremos. A data e o local da foto não ficam no arquivo guardado.
+- Firefox e Safari não foram testados em navegador real: o Firefox não está instalado nesta máquina, e o Safari será testado no iPhone. O caminho sem WebP foi testado no Chrome, forçando `webp: false` com os codificadores reais.
+- A mesma imagem otimizada em navegadores diferentes pode dar bytes diferentes, e portanto dois assets.

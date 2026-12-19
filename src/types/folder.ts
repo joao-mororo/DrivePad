@@ -26,4 +26,6 @@ export interface Folder {
   syncedName: string | null
   /** Local parent at the last sync (null = root; meaningful only with a driveFolderId). */
   syncedParentId: string | null
+  /** When Drive confirmed the creation, while it has not shown the folder yet. Not finding it then says nothing. */
+  unseenSince?: number
 }

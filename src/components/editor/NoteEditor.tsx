@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type ComponentType } from 'react'
 import { toast } from 'sonner'
-import { TriangleAlert } from 'lucide-react'
+import { ImagePlus, TriangleAlert } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useWorkspace } from '@/app/providers/WorkspaceProvider'
+import { AssetStrip } from '@/components/editor/AssetStrip'
 import { FindBar } from '@/components/editor/FindBar'
 import { SourceEditor } from '@/components/editor/SourceEditor'
+import { ONLY_MARKDOWN, useImageInsertion } from '@/components/editor/useImageInsertion'
 import type { VisualEditorProps } from '@/components/editor/VisualEditor'
 import { StatusBar } from '@/components/layout/StatusBar'
 import type { CaretInfo, EditorSurface } from '@/editor/surface'
@@ -12,8 +14,11 @@ import { formatOf } from '@/features/notes/noteRules'
 import { useSettings } from '@/features/settings/useSettings'
 import { useEditorSession } from '@/hooks/useEditorSession'
 
-/** Loads the visual editor the first time it is needed (from the app's own cache when offline). Null until it is ready. */
-function useVisualEditor(enabled: boolean): ComponentType<VisualEditorProps> | null {
+/**
+ * Loads the visual editor the first time it is needed (from the app's own cache when offline).
+ * `VisualEditor` is null until it is ready. `failed`: it will not be, until the page is reloaded.
+ */
+function useVisualEditor(enabled: boolean): { VisualEditor: ComponentType<VisualEditorProps> | null; failed: boolean } {
   const [component, setComponent] = useState<ComponentType<VisualEditorProps> | null>(null)
   const [failed, setFailed] = useState(false)
   useEffect(() => {
@@ -34,7 +39,7 @@ function useVisualEditor(enabled: boolean): ComponentType<VisualEditorProps> | n
       active = false
     }
   }, [enabled, component, failed])
-  return component
+  return { VisualEditor: component, failed }
 }
 
 export function NoteEditor() {
@@ -67,8 +72,14 @@ export function NoteEditor() {
     const visual = markdown && editorMode === 'visual'
     if (shown.markdown !== markdown || shown.visual !== visual) setShown({ markdown, visual })
   }
-  const VisualEditor = useVisualEditor(loaded && editorMode === 'visual')
+  const { VisualEditor, failed } = useVisualEditor(loaded && editorMode === 'visual')
   const visual = shown.visual && VisualEditor !== null
+  // Only while there is something to wait for: without the visual editor, the source is what there is to work with.
+  const loadingVisual = !loaded || (shown.visual && !failed)
+
+  const images = useImageInsertion({ editorRef, markdown: shown.markdown, ready })
+  // In the traditional mode of a Markdown note there is no toolbar: the image button is alone next to the title.
+  const sourceMarkdown = !visual && shown.markdown && !loadingVisual
 
   const { handle } = useEditorSession({
     note: activeNote,
@@ -144,7 +155,23 @@ export function NoteEditor() {
           <span className="min-w-0 truncate text-sm text-muted-foreground">Nova anotação</span>
         )}
         {/* Always there, after the title: what is put in it stays on the right, whatever the title does. */}
-        <div ref={setToolbarSlot} className="ml-auto shrink-0" />
+        <div ref={setToolbarSlot} className="ml-auto shrink-0">
+          {sourceMarkdown && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Inserir imagem"
+              title="Inserir imagem"
+              disabled={!ready}
+              // The caret stays where it is in the text.
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={images.pick}
+              className="-mr-1.5 pointer-coarse:size-8"
+            >
+              <ImagePlus />
+            </Button>
+          )}
+        </div>
       </header>
 
       {activeNote?.conflict && (
@@ -164,13 +191,26 @@ export function NoteEditor() {
 
       {findOpen && <FindBar surface={surface} onClose={() => setFindOpen(false)} />}
 
-      {visual ? (
-        // Loaded once and kept in state: the same component on every render.
-        // oxlint-disable-next-line react/static-components
-        <VisualEditor {...editorProps} toolbarSlot={toolbarSlot} />
-      ) : (
-        <SourceEditor {...editorProps} markdown={shown.markdown} autoFocus={!isMobile} loadingVisual={shown.visual || !loaded} />
-      )}
+      {/* Images pasted or dropped are taken here, before the editor sees them. */}
+      <div className="relative flex min-h-0 flex-1 flex-col" {...images.areaProps}>
+        {visual ? (
+          // Loaded once and kept in state: the same component on every render.
+          // oxlint-disable-next-line react/static-components
+          <VisualEditor {...editorProps} toolbarSlot={toolbarSlot} onInsertImage={images.pick} />
+        ) : (
+          <SourceEditor {...editorProps} markdown={shown.markdown} autoFocus={!isMobile} loadingVisual={loadingVisual} />
+        )}
+        {surface?.kind === 'source' && shown.markdown && !loadingVisual && <AssetStrip key={activeNote?.id} surface={surface} note={activeNote} />}
+        {images.dragging && (
+          <div
+            aria-hidden
+            className="pointer-events-none absolute inset-2 z-10 flex items-center justify-center rounded-md border-2 border-dashed border-primary/40 bg-background/70 text-sm text-muted-foreground"
+          >
+            {shown.markdown ? 'Solte para inserir' : ONLY_MARKDOWN}
+          </div>
+        )}
+        <input {...images.inputProps} />
+      </div>
 
       {showStatusBar && <StatusBar caret={caret} fontSize={fontSize} wordWrap={wordWrap} />}
     </section>
