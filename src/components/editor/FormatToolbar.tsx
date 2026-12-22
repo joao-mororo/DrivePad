@@ -1,5 +1,9 @@
 import type { Command, EditorView } from '@codemirror/view'
 import {
+  BetweenHorizontalEnd,
+  BetweenHorizontalStart,
+  BetweenVerticalEnd,
+  BetweenVerticalStart,
   Bold,
   ChevronDown,
   Code,
@@ -17,6 +21,7 @@ import {
   Strikethrough,
   Table,
   TextQuote,
+  Trash2,
   type LucideIcon,
 } from 'lucide-react'
 import { Fragment, useRef, type ReactNode } from 'react'
@@ -31,6 +36,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { insertCodeBlock, insertRule, insertTable, setHeading, toggleBlock, toggleMark, type ActiveFormats } from '@/editor/visual/format'
+import { addColumn, addRow, deleteColumn, deleteRow, type TableState } from '@/editor/visual/tables'
 import { useElementWidth } from '@/hooks/useElementWidth'
 import { cn } from '@/lib/utils'
 import { shortcut } from '@/utils/platform'
@@ -38,6 +44,8 @@ import { shortcut } from '@/utils/platform'
 interface FormatToolbarProps {
   view: EditorView | null
   formats: ActiveFormats | null
+  /** The table the caret is in: its menu shows only then. */
+  table?: TableState | null
   disabled: boolean
   /** The bar shared with the title: its width, not the window's, decides how many tools are shown. */
   bar: HTMLElement | null
@@ -61,7 +69,7 @@ const ALL = 640
 const MEDIUM = 440
 const SMALL = 360
 
-export function FormatToolbar({ view, formats, disabled, bar, onLink, onImage }: FormatToolbarProps) {
+export function FormatToolbar({ view, formats, table, disabled, bar, onLink, onImage }: FormatToolbarProps) {
   const width = useElementWidth(bar) ?? Infinity
   const linkAfterMenu = useRef(false)
   const run = (command: Command) => () => {
@@ -145,6 +153,11 @@ export function FormatToolbar({ view, formats, disabled, bar, onLink, onImage }:
           {group.map((t) => width >= t.minBar && <ToolButton key={t.label} {...t} disabled={off} />)}
         </Fragment>
       ))}
+      {table && (
+        <ToolMenu icon={Table} label="Tabela" active={false} disabled={disabled} align="end" onClosed={() => view?.focus()}>
+          <TableMenuItems table={table} run={run} />
+        </ToolMenu>
+      )}
       {hidden.length === 0 ? (
         <ToolMenu icon={Plus} label="Inserir" active={false} disabled={off} align="end" onClosed={() => view?.focus()}>
           {insertItems}
@@ -180,6 +193,34 @@ export function FormatToolbar({ view, formats, disabled, bar, onLink, onImage }:
         </ToolMenu>
       )}
     </div>
+  )
+}
+
+/** The operations on the table the caret is in: in the toolbar's "Tabela" menu and in the one of the right click. */
+export function TableMenuItems({ table, run }: { table: TableState; run(command: Command): () => void }) {
+  return (
+    <>
+      <DropdownMenuItem onSelect={run(addColumn('left'))}>
+        <BetweenVerticalStart /> Inserir coluna à esquerda
+      </DropdownMenuItem>
+      <DropdownMenuItem onSelect={run(addColumn('right'))}>
+        <BetweenVerticalEnd /> Inserir coluna à direita
+      </DropdownMenuItem>
+      <DropdownMenuItem disabled={table.columns <= 1} onSelect={run(deleteColumn)}>
+        <Trash2 /> Excluir coluna
+      </DropdownMenuItem>
+      <DropdownMenuSeparator />
+      {/* Nothing goes above the header: it would become the header. */}
+      <DropdownMenuItem disabled={table.header} onSelect={run(addRow('above'))}>
+        <BetweenHorizontalStart /> Inserir linha acima
+      </DropdownMenuItem>
+      <DropdownMenuItem onSelect={run(addRow('below'))}>
+        <BetweenHorizontalEnd /> Inserir linha abaixo
+      </DropdownMenuItem>
+      <DropdownMenuItem disabled={table.header} onSelect={run(deleteRow)}>
+        <Trash2 /> Excluir linha
+      </DropdownMenuItem>
+    </>
   )
 }
 
