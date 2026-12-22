@@ -166,6 +166,58 @@
   padding-bottom: 0.5em;
 }
 
+/* Mermaid diagrams (src/editor/visual/mermaid.ts): drawn in place of a ```mermaid block, or below its code while it is edited. */
+/* As wide as a code block, so that the diagram under code being edited continues it. */
+.visual-editor .md-diagram {
+  margin: 0.25rem 0;
+  padding: 0.75rem 1rem;
+  border-radius: 6px;
+  background: var(--md-surface);
+  cursor: pointer;
+  overflow-x: auto;
+  /* Its labels are not text of the note: a selection passes over them. */
+  user-select: none;
+}
+@media (min-width: 768px) {
+  .visual-editor .md-diagram {
+    padding: 0.75rem 1.5rem;
+  }
+}
+.visual-editor .md-diagram-preview {
+  cursor: default;
+  margin-top: 0;
+  border-top: 1px dashed var(--border);
+  border-radius: 0 0 6px 6px;
+}
+.visual-editor .md-diagram-selected {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+  background: color-mix(in oklab, var(--ring) 15%, transparent);
+}
+.visual-editor .md-diagram-figure {
+  display: flex;
+  justify-content: center;
+}
+.visual-editor .md-diagram-figure:empty {
+  display: none;
+}
+.visual-editor .md-diagram-figure svg {
+  max-width: 100%;
+  height: auto;
+}
+.visual-editor .md-diagram-status {
+  font-size: 0.8em;
+  color: var(--muted-foreground);
+  white-space: pre-wrap;
+}
+.visual-editor .md-diagram-figure:not(:empty) + .md-diagram-status {
+  margin-top: 0.5rem;
+}
+.visual-editor .md-diagram-status[data-kind='error'] {
+  font-family: var(--font-mono);
+  color: var(--destructive);
+}
+
 /* Tables: each source line is a row; consecutive rows form one table. */
 .visual-editor .cm-line.md-tr {
   display: table-row;

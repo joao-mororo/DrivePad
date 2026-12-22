@@ -11,6 +11,7 @@ import { isAssetImage, linkTarget, type LinkTarget } from './format'
 import { markdownLanguageSupport } from './language'
 import { openLink } from './links'
 import { linkTooltip } from './linkTooltip'
+import { mermaidDiagrams } from './mermaid'
 import { lineInfo, scan } from './scan'
 
 export interface VisualOptions {
@@ -95,6 +96,8 @@ export function createVisualSurface(parent: HTMLElement, options: VisualOptions,
     EditorState.tabSize.of(4),
     Prec.high(keymap.of([{ key: 'Mod-k', run: (view) => editLink(view, callbacks) }])),
     markdownLanguageSupport,
+    // Before the other decorations: a drawn diagram takes the place of its whole block.
+    mermaidDiagrams,
     markdownDecorations,
     caretRules,
     visualCommands,

@@ -2,14 +2,45 @@
 import { fileURLToPath, URL } from 'node:url'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
 import { NAVIGATE_FALLBACK_DENYLIST } from './src/services/pwa/navigationDenylist.ts'
+
+/**
+ * Files only reached through the import of Mermaid (diagrams, loaded on demand). They are left out of the precache so
+ * that installing and updating the app stays light; the service worker keeps them once a diagram has been shown, and
+ * the app then fetches the others once, so that every kind of diagram is drawn offline too.
+ */
+const diagramFiles = new Set<string>()
+function findDiagramFiles(): Plugin {
+  return {
+    name: 'drivepad-diagram-files',
+    apply: 'build',
+    generateBundle(_, bundle) {
+      diagramFiles.clear()
+      const chunks = Object.values(bundle).flatMap((file) => (file.type === 'chunk' ? [file] : []))
+      const isMermaid = (id: string | null) => !!id && id.replace(/\\/g, '/').includes('/node_modules/mermaid/')
+      // Everything the app reaches without going through Mermaid stays in the precache.
+      const app = new Set<string>()
+      const visit = (fileName: string) => {
+        const chunk = bundle[fileName]
+        if (app.has(fileName) || !chunk || chunk.type !== 'chunk' || isMermaid(chunk.facadeModuleId)) return
+        app.add(fileName)
+        for (const next of [...chunk.imports, ...chunk.dynamicImports]) visit(next)
+      }
+      for (const chunk of chunks) if (chunk.isEntry) visit(chunk.fileName)
+      for (const chunk of chunks) if (!app.has(chunk.fileName)) diagramFiles.add(chunk.fileName)
+      // Read by the app after the first diagram, to keep the other kinds for offline use (src/editor/visual/mermaidRender.ts).
+      this.emitFile({ type: 'asset', fileName: 'diagram-files.json', source: JSON.stringify([...diagramFiles].sort()) })
+    },
+  }
+}
 
 export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
+    findDiagramFiles(),
     VitePWA({
       // The user decides when a new version is applied (never reloads while typing).
       registerType: 'prompt',
@@ -41,10 +72,28 @@ export default defineConfig({
       },
       workbox: {
         // App shell only: everything needed to start offline. Nothing from Google is
-        // cached (no runtimeCaching): OAuth, the GIS script and Drive API calls always
-        // go straight to the network and are never seen by the cache.
+        // cached: OAuth, the GIS script and Drive API calls always go straight to the
+        // network and are never seen by the cache.
         // (The manifest itself is added by the plugin.)
         globPatterns: ['**/*.{html,js,css,svg,png,ico,woff2}'],
+        // Except Mermaid (see findDiagramFiles), which is kept below the first time it is used.
+        manifestTransforms: [async (entries) => ({ manifest: entries.filter((entry) => !diagramFiles.has(entry.url)), warnings: [] })],
+        // Only the app's own files with a hash in their name (never Google, never another origin): once fetched they
+        // never change, so the copy kept is used from then on, also offline.
+        runtimeCaching: [
+          {
+            urlPattern: ({ url, sameOrigin }) => sameOrigin && url.pathname.startsWith('/assets/') && url.pathname.endsWith('.js'),
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'drivepad-diagrams',
+              cacheableResponse: { statuses: [200] },
+              expiration: { maxEntries: 200, purgeOnQuotaError: true },
+              // A module import sends Origin and a plain fetch does not; with `Vary: Origin` the copy kept by one would
+              // not serve the other. The file behind a hashed name never changes.
+              matchOptions: { ignoreVary: true },
+            },
+          },
+        ],
         navigateFallback: '/index.html',
         // Files and /api/ (sign-in start and callback) are never answered with the app shell.
         navigateFallbackDenylist: NAVIGATE_FALLBACK_DENYLIST,

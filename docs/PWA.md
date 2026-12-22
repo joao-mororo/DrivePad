@@ -34,10 +34,25 @@ No iOS, que ignora parte do manifest, o `index.html` define `apple-touch-icon` (
 
 - **Precache** (Workbox) de todo o *app shell* gerado pelo build: `index.html`, JS, CSS, ícones, favicon e manifest (12 arquivos, cerca de 700 KB). Cada arquivo tem revisão; uma nova versão só substitui o cache quando é ativada.
 - **Navegação:** qualquer URL do app sem extensão de arquivo é respondida com o `index.html` em cache (`navigateFallback`). Por isso o app abre sem internet.
-  - **Exceções** (`navigateFallbackDenylist`, em `src/services/pwa/navigationDenylist.ts`): tudo sob `/api/` e URLs com extensão de arquivo. Assim, as navegações do login pelo servidor (`/api/auth/start`, `/api/auth/callback?code=…&state=…`) sempre chegam à função na Vercel e nunca recebem o `index.html` do cache. O Workbox compara o padrão com caminho + query; por isso a regra de extensão só olha o último segmento do caminho (um `state` ou `code` com ponto não a dispara). As chamadas `fetch` para `/api/auth/*` não passam por rota nenhuma do service worker (não há `runtimeCaching`) e as respostas trazem `Cache-Control: no-store`.
-- **Nada mais é armazenado.** Não há `runtimeCaching`. O script do Google Identity Services (`accounts.google.com`), o OAuth e a Drive API (`googleapis.com`) não passam por nenhuma rota do service worker: vão direto à rede e nunca entram em cache. Tokens ficam só na memória da página, como antes.
+  - **Exceções** (`navigateFallbackDenylist`, em `src/services/pwa/navigationDenylist.ts`): tudo sob `/api/` e URLs com extensão de arquivo. Assim, as navegações do login pelo servidor (`/api/auth/start`, `/api/auth/callback?code=…&state=…`) sempre chegam à função na Vercel e nunca recebem o `index.html` do cache. O Workbox compara o padrão com caminho + query; por isso a regra de extensão só olha o último segmento do caminho (um `state` ou `code` com ponto não a dispara). As chamadas `fetch` para `/api/auth/*` não passam por rota nenhuma do service worker (a única rota em tempo de execução é a dos diagramas, abaixo, e só atende `/assets/*.js`) e as respostas trazem `Cache-Control: no-store`.
+- **Diagramas Mermaid** (`drivepad-diagrams`): ver a seção [Diagramas Mermaid offline](#diagramas-mermaid-offline).
+- **Nada mais é armazenado.** O script do Google Identity Services (`accounts.google.com`), o OAuth e a Drive API (`googleapis.com`) não passam por nenhuma rota do service worker: vão direto à rede e nunca entram em cache. Tokens ficam só na memória da página, como antes.
 - `cleanupOutdatedCaches`: caches de versões antigas do Workbox são removidos ao ativar a nova.
 - As anotações continuam no IndexedDB (Dexie), que o service worker não toca. O esquema do banco não mudou nesta fase.
+
+### Diagramas Mermaid offline
+
+A biblioteca Mermaid (cerca de 3,3 MB em 72 arquivos JS, um por tipo de diagrama) só é carregada quando uma nota mostra um diagrama no modo Formatação visual. Ela **não** entra no precache, para não pesar na instalação nem em cada atualização do app:
+
+- `vite.config.ts` (`findDiagramFiles`) separa os arquivos que só são alcançados pelo `import('mermaid')` e os tira do precache (`manifestTransforms`). A lista vai para `diagram-files.json`.
+- Rota `CacheFirst` (`drivepad-diagrams`) só para arquivos `/assets/*.js` da própria origem que não estão no precache. Os nomes têm hash e nunca mudam, por isso a cópia guardada é usada para sempre (`ignoreVary`, até 200 arquivos).
+- Depois do primeiro diagrama desenhado com o service worker ativo, o app busca em segundo plano, um arquivo por vez, os outros tipos de diagrama da lista. A partir daí qualquer diagrama funciona offline.
+
+**Limitações:**
+
+- **Primeiro uso sem internet:** se nenhum diagrama foi aberto com internet desde a instalação (ou desde a última atualização que mudou os arquivos do Mermaid), o diagrama não é desenhado. Aparece "Os diagramas ainda não estão disponíveis sem internet. Com internet, reabra o DrivePad para vê-los." O código continua visível e editável ao clicar.
+- **Voltar a conexão não basta no Chromium:** o navegador guarda a falha do carregamento até a página ser recarregada. É preciso reabrir o DrivePad com internet (o app tenta de novo sozinho ao voltar a conexão, o que pode funcionar em outros navegadores).
+- **Primeira visita ao site:** a página ainda não é controlada pelo service worker (`clientsClaim: false`). Diagramas abertos nessa visita só ficam guardados para offline a partir da próxima abertura.
 
 ## Comportamento do service worker e das atualizações
 
