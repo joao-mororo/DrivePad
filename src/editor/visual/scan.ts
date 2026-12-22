@@ -216,12 +216,20 @@ export function pipes(text: string): number[] {
   return found
 }
 
-function readCells(text: string, offset: number, caret: number): Cell[] {
+/**
+ * How a table row is split. `starts[i]`: the `|` before cell `i` (-1: the row has no leading `|`). With `closed`, the
+ * last of `starts` is the `|` that ends the row, and there is no cell after it.
+ */
+export function cellStarts(text: string): { starts: number[]; count: number; closed: boolean } {
   const bars = pipes(text)
   const leading = bars.length > 0 && !text.slice(0, bars[0]).trim()
   const starts = leading ? bars : [-1, ...bars]
   const closed = bars.length > 0 && !text.slice(bars[bars.length - 1] + 1).trim() && starts.length > 1
-  const count = closed ? starts.length - 1 : starts.length
+  return { starts, count: closed ? starts.length - 1 : starts.length, closed }
+}
+
+function readCells(text: string, offset: number, caret: number): Cell[] {
+  const { starts, count } = cellStarts(text)
   const cells: Cell[] = []
   for (let i = 0; i < count; i++) {
     const inner = starts[i] + 1

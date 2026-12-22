@@ -26,7 +26,7 @@ const moveTo = (view: EditorView, pos: number): true => {
 
 const caretOf = (state: EditorState) => (state.selection.main.empty ? state.selection.main.head : null)
 /** Quote marks and alignment to repeat on the next line of the same block. */
-const alignment = (state: EditorState, info: LineInfo) =>
+export const alignment = (state: EditorState, info: LineInfo) =>
   info.prefix
     .filter((p) => p.type === 'quote' || p.type === 'indent' || p.type === 'list')
     .map((p) => (p.type === 'list' ? ' '.repeat(info.itemColumn) : state.sliceDoc(p.from, p.to)))
