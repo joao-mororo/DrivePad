@@ -13,6 +13,7 @@ import type { CaretInfo, EditorSurface } from '@/editor/surface'
 import { formatOf } from '@/features/notes/noteRules'
 import { useSettings } from '@/features/settings/useSettings'
 import { useEditorSession } from '@/hooks/useEditorSession'
+import { createWordCounter } from '@/utils/wordCount'
 
 /**
  * Loads the visual editor the first time it is needed (from the app's own cache when offline).
@@ -63,6 +64,8 @@ export function NoteEditor() {
   const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null)
   const [surface, setSurface] = useState<EditorSurface | null>(null)
   const [caret, setCaret] = useState<CaretInfo>({ line: 1, column: 1, length: 0 })
+  const [words, setWords] = useState(0)
+  const [countWords] = useState(createWordCounter)
 
   // Plain-text notes are never formatted. While a note loads, the editor on screen stays.
   const [shown, setShown] = useState({ markdown: true, visual: false })
@@ -108,26 +111,34 @@ export function NoteEditor() {
     return () => document.removeEventListener('focusin', onFocusIn)
   }, [surface])
 
-  // Status bar: recomputed at most once per frame.
+  // Status bar: recomputed at most once per frame; the words only when the text changed.
+  // Also when another version of the note was put in the editor, which the textarea does not announce.
   useEffect(() => {
     if (!surface) return
     let frame = 0
-    const update = () => {
+    let textChanged = false
+    const update = (withText: boolean) => {
+      textChanged ||= withText
       cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(() => setCaret(surface.getCaret()))
+      frame = requestAnimationFrame(() => {
+        setCaret(surface.getCaret())
+        if (!textChanged) return
+        textChanged = false
+        setWords(countWords(surface.getText()))
+      })
     }
     const onSelectionChange = () => {
-      if (surface.contains(document.activeElement)) update()
+      if (surface.contains(document.activeElement)) update(false)
     }
-    update()
-    const unsubscribe = surface.onTextChange(update)
+    update(true)
+    const unsubscribe = surface.onTextChange(() => update(true))
     document.addEventListener('selectionchange', onSelectionChange)
     return () => {
       cancelAnimationFrame(frame)
       unsubscribe()
       document.removeEventListener('selectionchange', onSelectionChange)
     }
-  }, [surface, activeNote?.id])
+  }, [surface, activeNote?.id, activeNote?.localVersion, countWords])
 
   const editorProps = {
     label: activeNote ? `Conteúdo de ${nameOf(activeNote)}` : 'Nova anotação',
@@ -212,7 +223,7 @@ export function NoteEditor() {
         <input {...images.inputProps} />
       </div>
 
-      {showStatusBar && <StatusBar caret={caret} fontSize={fontSize} wordWrap={wordWrap} />}
+      {showStatusBar && <StatusBar caret={caret} words={words} fontSize={fontSize} wordWrap={wordWrap} />}
     </section>
   )
 }
