@@ -21,7 +21,10 @@ import { formatOf, MARKDOWN_MIME_TYPE, toFileName, type TitleValidation } from '
 import { useSettings } from '@/features/settings/useSettings'
 import { useCurrentAccount } from '@/features/sync/useSync'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { saveNoteToFile } from '@/components/files/saveNoteToFile'
+import { hasUnsavedFileChanges } from '@/features/files/saveFile'
 import { reportStorageError } from '@/lib/reportStorageError'
+import { browserFileAccess, sessionHandles } from '@/services/files/fileAccess'
 import { notesRepository } from '@/services/storage/notesRepository'
 import { settingsRepository } from '@/services/storage/settingsRepository'
 import type { Note } from '@/types/note'
@@ -321,10 +324,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  const saveNow = useCallback(async () => {
-    await editorRef.current?.flush()
-  }, [])
-
   const downloadActive = useCallback(async () => {
     if (!activeNote) return
     await editorRef.current?.flush()
@@ -333,10 +332,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     const url = URL.createObjectURL(new Blob([content], { type: `${formatOf(activeNote) === 'markdown' ? MARKDOWN_MIME_TYPE : 'text/plain'};charset=utf-8` }))
     const link = document.createElement('a')
     link.href = url
-    link.download = toFileName(activeNote)
+    link.download = activeNote.localFile?.name ?? toFileName(activeNote)
     link.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   }, [activeNote])
+
+  /** Saves on this device and, for a note opened from a file it can write into, into that file too. */
+  const saveNow = useCallback(async () => {
+    const note = activeNote
+    const handle = note?.localFile && sessionHandles.of(note.id)
+    // Asked at once, while the key or click still counts as the user's; not at all when the file already has it.
+    const permission = note && handle && (editorRef.current?.hasUnsavedChanges() || hasUnsavedFileChanges(note)) ? browserFileAccess.canWrite(handle, true) : null
+    await editorRef.current?.flush()
+    if (note && permission) await saveNoteToFile(note.id, permission, () => void downloadActive())
+  }, [activeNote, downloadActive])
 
   const value: WorkspaceContextValue = {
     notes,

@@ -64,6 +64,23 @@ export interface UnseenFile {
   nextCheckAt: number
 }
 
+/**
+ * The file on this device a note was opened from ("Abrir com DrivePad", "Abrir arquivo…"). Only on this device:
+ * never sent to Drive. Not indexed, so it needs no change to the database.
+ *
+ * The browser's handle to the file (what lets DrivePad write into it) is not kept here but only for the page it was
+ * given to (`sessionHandles`): a note holding one could no longer be saved in Chromium ("Failed to write blobs"
+ * once the handle is read back), and handles read back may never answer.
+ */
+export interface LocalFileLink {
+  /** The file's own name, as the system gave it. */
+  name: string
+  size: number
+  lastModified: number
+  /** MD5 of the text the file had when DrivePad last read it or wrote it. */
+  hash: string
+}
+
 export interface Note {
   id: string
   /** Without extension (see `toFileName`). */
@@ -115,6 +132,8 @@ export interface Note {
   /** Folder (local ID) the file was in at the last sync. Absent or null = root. */
   syncedFolderId?: string | null
   conflict: NoteConflict | null
+  /** Absent = not opened from a file of this device. */
+  localFile?: LocalFileLink
 }
 
 export type SyncOperation = 'upsert' | 'delete'

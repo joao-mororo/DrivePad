@@ -815,3 +815,18 @@ Na página, nenhuma tarefa longa (>50 ms) durante a otimização: o trabalho fic
 - O redesenho converte as cores para sRGB e descarta EXIF e perfil ICC. Fotos em Display P3 (iPhone) podem perder um pouco de saturação nos extremos. A data e o local da foto não ficam no arquivo guardado.
 - Firefox e Safari não foram testados em navegador real: o Firefox não está instalado nesta máquina, e o Safari será testado no iPhone. O caminho sem WebP foi testado no Chrome, forçando `webp: false` com os codificadores reais.
 - A mesma imagem otimizada em navegadores diferentes pode dar bytes diferentes, e portanto dois assets.
+
+## 12. Abrir arquivos do computador ("Abrir com DrivePad")
+
+**Entradas, um só fluxo.** O sistema ("Abrir com", menu de contexto) entrega os arquivos ao PWA instalado pela File Handling API: `file_handlers` no manifesto (gerado de `src/features/files/textFileTypes.ts`), `launch_handler: focus-existing` (a janela aberta recebe os arquivos) e `window.launchQueue`, ouvido em `main.tsx` antes de o app montar. O menu e a paleta ("Abrir arquivo…") usam `showOpenFilePicker`, ou um `<input type=file>` onde ele não existe. Tudo cai em `openTextFiles` (`src/features/files/openFiles.ts`).
+
+**Leitura.** Até 5 MB, só UTF-8 (BOM preservado), byte NUL = binário. O conteúdo nunca é convertido nem executado: `.md`/`.markdown` viram anotação Markdown; todo o resto, anotação de texto com o nome inteiro no título (`dados.json`, `newFileExtension: ''`), aberta no editor de texto simples.
+
+**Armazenamento.** É uma anotação comum, local (`accountId: null`), com `localFile` (nome, tamanho, data, MD5 do texto lido ou gravado). Não vai ao Drive até o usuário vinculá-la a uma conta; outro aparelho recebe a anotação, nunca o vínculo com o arquivo.
+
+**O handle do arquivo fica só em memória** (`sessionHandles`). No Chromium, um registro do IndexedDB com um `FileSystemFileHandle` relido não pode mais ser regravado ("DataError: Failed to write blobs"), o que impediria salvar a anotação; e handles relidos podem não responder. Por isso gravar no arquivo original (Ctrl+S, com permissão do navegador e sem sobrescrever mudanças feitas por outro programa) só vale para arquivos abertos na janela atual. Depois de reabrir o app, abrir o arquivo de novo devolve essa possibilidade.
+
+**Reconhecer um arquivo de novo: nunca só pelo nome.** Entre as anotações de arquivos com o mesmo nome:
+- *comprovado*: o navegador confirma que é o mesmo arquivo (handle desta sessão). Só então a anotação recebe o que o arquivo tem de novo, se não tinha texto próprio; se os dois mudaram, o arquivo abre numa anotação nova e a antiga fica como está;
+- *provável* (sem handle para perguntar, ou o navegador não responde): a única anotação cujo arquivo tinha o mesmo tamanho, data e texto (MD5) quando o DrivePad o leu ou gravou pela última vez. Só reabre; o texto da anotação nunca é trocado;
+- qualquer outro caso (mudou por fora entre sessões, duas anotações servem, nenhuma serve): nova anotação, a anterior intacta, e um aviso de que não foi possível confirmar que era o mesmo arquivo.

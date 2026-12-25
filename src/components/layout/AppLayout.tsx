@@ -14,10 +14,12 @@ import { ConflictDialog } from '@/components/sync/ConflictDialog'
 import { GoogleSessionPrompt } from '@/components/sync/GoogleSessionPrompt'
 import { LinkNotesDialog } from '@/components/sync/LinkNotesDialog'
 import { RevisionsDialog } from '@/components/sync/RevisionsDialog'
+import { useFileOpening } from '@/components/files/useFileOpening'
 import { useKeyboardShortcuts } from '@/hooks/useKeyboardShortcuts'
 
 export function AppLayout() {
   useKeyboardShortcuts()
+  useFileOpening()
   // Safe areas: notch, rounded corners and home indicator on installed mobile apps (0 elsewhere).
   return (
     <div className="flex h-dvh flex-col overflow-hidden pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">

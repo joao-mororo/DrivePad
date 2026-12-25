@@ -352,7 +352,7 @@ describe('commands', () => {
   it('without an account there is nothing to sync', async () => {
     await render()
     await open()
-    expect(section('Ações')).toHaveLength(6)
+    expect(section('Ações')).toHaveLength(7)
     expect(section('Ações').join()).not.toContain('Sincronizar')
   })
 })

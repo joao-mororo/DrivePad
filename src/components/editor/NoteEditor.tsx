@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentType } from 'react'
+import { useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import { toast } from 'sonner'
 import { ImagePlus, TriangleAlert } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -10,6 +10,8 @@ import { ONLY_MARKDOWN, useImageInsertion } from '@/components/editor/useImageIn
 import type { VisualEditorProps } from '@/components/editor/VisualEditor'
 import { StatusBar } from '@/components/layout/StatusBar'
 import type { CaretInfo, EditorSurface } from '@/editor/surface'
+import { hasUnsavedFileChanges } from '@/features/files/saveFile'
+import { sessionHandles } from '@/services/files/fileAccess'
 import { formatOf } from '@/features/notes/noteRules'
 import { useSettings } from '@/features/settings/useSettings'
 import { useEditorSession } from '@/hooks/useEditorSession'
@@ -60,6 +62,18 @@ export function NoteEditor() {
   } = useWorkspace()
   const { settings, loaded } = useSettings()
   const { editorMode, wordWrap, fontSize, showStatusBar } = settings.preferences
+  // Measured on the saved text: "not in the file" shows once what was typed is saved here.
+  // Writable only with the file's handle from this page, which is given before its note opens.
+  const localFile = activeNote?.localFile
+  const activeContent = activeNote?.content
+  const activeId = activeNote?.id
+  const file = useMemo(
+    () =>
+      localFile && activeId && activeContent !== undefined
+        ? { name: localFile.name, writable: !!sessionHandles.of(activeId), unsaved: hasUnsavedFileChanges({ content: activeContent, localFile }) }
+        : null,
+    [localFile, activeId, activeContent],
+  )
   /** Where the editor in use puts its tools: next to the title. */
   const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null)
   const [surface, setSurface] = useState<EditorSurface | null>(null)
@@ -223,7 +237,7 @@ export function NoteEditor() {
         <input {...images.inputProps} />
       </div>
 
-      {showStatusBar && <StatusBar caret={caret} words={words} fontSize={fontSize} wordWrap={wordWrap} />}
+      {showStatusBar && <StatusBar caret={caret} words={words} fontSize={fontSize} wordWrap={wordWrap} file={file} />}
     </section>
   )
 }

@@ -28,6 +28,7 @@ import { DEFAULT_SETTINGS, type ThemePreference, type TreeIndicator } from '@/ty
 import { setFontSize } from '@/features/settings/settingsActions'
 import { shortcut } from '@/utils/platform'
 import { notepadTimestamp } from '@/utils/text'
+import { filePicker } from '@/components/files/useFileOpening'
 import { imagePicker } from '@/features/assets/insertImages'
 import { formatOf } from '@/features/notes/noteRules'
 
@@ -60,6 +61,7 @@ export function AppMenu() {
           <MenubarItem onSelect={() => ws.setDialog({ type: 'quick-open' })}>
             Abrir… <MenubarShortcut>{shortcut('Mod', 'O')}</MenubarShortcut>
           </MenubarItem>
+          <MenubarItem onSelect={() => filePicker.open()}>Abrir arquivo…</MenubarItem>
           <MenubarItem onSelect={() => ws.setDialog({ type: 'command-palette' })}>
             Paleta de comandos… <MenubarShortcut>{shortcut('Mod', 'K')}</MenubarShortcut>
           </MenubarItem>

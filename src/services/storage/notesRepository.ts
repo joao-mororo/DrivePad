@@ -8,7 +8,7 @@ import {
   validateTitle,
 } from '@/features/notes/noteRules'
 import { copyOf, takenNames } from '@/features/notes/displayName'
-import type { Note, NoteFormat } from '@/types/note'
+import type { LocalFileLink, Note, NoteFormat } from '@/types/note'
 import { folderIdOf, noteMoveError, byId, type FolderResult } from '@/features/folders/folderRules'
 import { liveFolders, linkFolderChain } from './foldersRepository'
 import { enqueue } from './syncQueueRepository'
@@ -61,6 +61,8 @@ export function createNotesRepository(database: DrivePadDatabase, now: Clock = D
         newFileExtension?: string
         /** Stays with `accountId` even in a folder of an account: a copy of a local-only note is never sent to Drive by itself. */
         keepAccount?: boolean
+        /** The file of this device the note is opened from. */
+        localFile?: LocalFileLink
       } = {},
     ): Promise<Note> {
       return rw(async () => {
@@ -90,6 +92,7 @@ export function createNotesRepository(database: DrivePadDatabase, now: Clock = D
           syncedContentHash: null,
           syncedTitle: null,
           conflict: null,
+          ...(input.localFile ? { localFile: input.localFile } : {}),
         }
         await database.notes.add(note)
         await enqueue(database, note.id, 'upsert', timestamp)
@@ -225,6 +228,19 @@ export function createNotesRepository(database: DrivePadDatabase, now: Clock = D
         })
         await enqueue(database, id, 'upsert', timestamp)
         return { ok: true, value: null } as const
+      })
+    },
+
+    /**
+     * Records what the note's file on this device now has (null = no longer tied to one). Only this device knows
+     * it: nothing to send, so the note's version and its place in the sync queue do not change.
+     */
+    async setLocalFile(id: string, link: LocalFileLink | null): Promise<boolean> {
+      return rw(async () => {
+        const note = await database.notes.get(id)
+        if (!note || note.deletedAt !== null) return false
+        await database.notes.update(id, { localFile: link ?? undefined })
+        return true
       })
     },
 

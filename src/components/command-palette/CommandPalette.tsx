@@ -7,6 +7,7 @@ import { PaletteHints, PaletteList } from '@/components/command-palette/PaletteL
 import { RenameForm } from '@/components/notes/RenameNoteDialog'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { useGoogleAccount } from '@/features/authentication/useGoogleAccount'
+import { filePicker } from '@/components/files/useFileOpening'
 import { COMMANDS, isNoteCommand, type AppCommand, type CommandContext, type NoteAction } from '@/features/command-palette/commands'
 import { createPaletteSearch, EMPTY_LIST, parseQuery, type PaletteItem, type PaletteSearch, type SearchMode } from '@/features/command-palette/paletteSections'
 import { displayTitle } from '@/features/notes/displayName'
@@ -108,6 +109,10 @@ function useCommandContext({ editorMode }: Preferences): CommandContext {
   const { state: account } = useGoogleAccount()
   return {
     createNote: () => createNote(),
+    openFile: async () => {
+      filePicker.open()
+      return true
+    },
     hasPreviousNote: previousNote !== null,
     openPreviousNote: async () => openPreviousNote(),
     createFolder: () => new Promise((resolve) => setDialog({ type: 'folder-create', parentId: null, onCreated: () => resolve(true) })),

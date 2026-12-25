@@ -118,6 +118,7 @@ describe('highlight', () => {
 describe('commands', () => {
   const context = (over: Partial<CommandContext> = {}): CommandContext => ({
     createNote: vi.fn(async () => true),
+    openFile: vi.fn(async () => true),
     hasPreviousNote: true,
     openPreviousNote: vi.fn(async () => true),
     createFolder: vi.fn(async () => true),

@@ -1,4 +1,4 @@
-import { ArrowLeftRight, CodeXml, Copy, FilePlus2, FileText, FolderInput, FolderPlus, Pencil, RefreshCw, Settings, SquareArrowOutUpRight, SunMoon, Trash2, Type, type LucideIcon } from 'lucide-react'
+import { ArrowLeftRight, CodeXml, Copy, FileInput, FilePlus2, FileText, FolderInput, FolderPlus, Pencil, RefreshCw, Settings, SquareArrowOutUpRight, SunMoon, Trash2, Type, type LucideIcon } from 'lucide-react'
 import type { EditorMode } from '@/types/settings'
 import { PREVIOUS_NOTE_KEYS, shortcut } from '@/utils/platform'
 
@@ -8,6 +8,8 @@ import { PREVIOUS_NOTE_KEYS, shortcut } from '@/utils/platform'
  */
 export interface CommandContext {
   createNote(): Promise<boolean>
+  /** Opens the file picker ("Abrir arquivo…"). */
+  openFile(): Promise<boolean>
   /** There is one to go back to. */
   hasPreviousNote: boolean
   openPreviousNote(): Promise<boolean>
@@ -81,6 +83,15 @@ export const COMMANDS: readonly AppCommand[] = [
     category: ACTIONS,
     shortcut: shortcut('Mod', 'N'),
     run: (c) => c.createNote(),
+  },
+  {
+    id: 'file.open',
+    name: 'Abrir arquivo…',
+    description: 'Do computador, como texto',
+    icon: FileInput,
+    keywords: ['arquivo', 'importar', 'local', 'computador', 'txt', 'md', 'json'],
+    category: ACTIONS,
+    run: (c) => c.openFile(),
   },
   {
     id: 'note.previous',
