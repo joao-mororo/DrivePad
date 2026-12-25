@@ -1,10 +1,12 @@
 import { useCallback, useState } from 'react'
 import { useWorkspace } from '@/app/providers/WorkspaceProvider'
 import { PaletteHints, PaletteList } from '@/components/command-palette/PaletteList'
+import { RemoveFileNoteContent } from '@/components/files/RemoveFileNoteDialog'
 import { Button } from '@/components/ui/button'
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { NOTE_COMMANDS, OPEN_NOTE, type NoteAction } from '@/features/command-palette/commands'
 import { destinationSections, EMPTY_LIST, noteActionSections } from '@/features/command-palette/paletteSections'
+import { isFromFile, REMOVE_FROM_DRIVEPAD } from '@/features/files/fileNoteRemoval'
 import { folderIdOf, folderPath } from '@/features/folders/folderRules'
 import { moveDestinations } from '@/features/folders/moveDestinations'
 import type { Note } from '@/types/note'
@@ -13,6 +15,11 @@ import type { Note } from '@/types/note'
 
 const ACTIONS = [OPEN_NOTE, ...NOTE_COMMANDS]
 const buildActions = (query: string) => noteActionSections(query, ACTIONS)
+// The same deletion, called what it is for a note from a file of this computer (the file stays).
+const FILE_ACTIONS = ACTIONS.map((command) =>
+  command.noteAction === 'delete' ? { ...command, name: `${REMOVE_FROM_DRIVEPAD}…`, keywords: [...command.keywords, 'excluir'] } : command,
+)
+const buildFileActions = (query: string) => noteActionSections(query, FILE_ACTIONS)
 
 function NoteHeading({ note }: { note: Note }) {
   const { nameOf, folders } = useWorkspace()
@@ -31,7 +38,7 @@ export function NoteActionsStep({ note, onBack, onAction }: { note: Note; onBack
     <PaletteList
       state={state}
       onStateChange={setState}
-      build={buildActions}
+      build={isFromFile(note) ? buildFileActions : buildActions}
       label="Ações da anotação"
       placeholder="O que fazer com esta anotação?"
       autoFocus
@@ -82,6 +89,12 @@ export function MoveNoteStep({ note, onBack, onMove }: { note: Note; onBack(): v
 
 export function DeleteNoteStep({ note, onCancel, onConfirm }: { note: Note; onCancel(): void; onConfirm(): void }) {
   const { nameOf } = useWorkspace()
+  if (isFromFile(note))
+    return (
+      <div className="grid gap-4 p-4">
+        <RemoveFileNoteContent note={note} onCancel={onCancel} onConfirm={onConfirm} />
+      </div>
+    )
   return (
     <div className="grid gap-4 p-4">
       <DialogHeader>

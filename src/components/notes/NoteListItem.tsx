@@ -9,6 +9,7 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { REMOVE_FROM_DRIVEPAD } from '@/features/files/fileNoteRemoval'
 import { cn } from '@/lib/utils'
 
 /** Sync situation worth showing next to the title. */
@@ -51,6 +52,8 @@ interface NoteListItemProps {
   draggable: boolean
   /** Offered for local-only notes while an account is connected. */
   linkLabel?: string
+  /** Opened from a file of this computer: deleting it is "removing it from DrivePad" (the file stays). */
+  fromFile?: boolean
   actions: NoteRowActions
 }
 
@@ -68,6 +71,7 @@ export const NoteListItem = memo(function NoteListItem({
   showArrows,
   draggable,
   linkLabel,
+  fromFile = false,
   actions,
 }: NoteListItemProps) {
   const [menuOpen, setMenuOpen] = useState(false)
@@ -137,7 +141,7 @@ export const NoteListItem = memo(function NoteListItem({
             </DropdownMenuItem>
           )}
           <DropdownMenuItem variant="destructive" onSelect={() => actions.remove(id)}>
-            <Trash2 /> Excluir <DropdownMenuShortcut>Del</DropdownMenuShortcut>
+            <Trash2 /> {fromFile ? `${REMOVE_FROM_DRIVEPAD}…` : 'Excluir'} <DropdownMenuShortcut>Del</DropdownMenuShortcut>
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>

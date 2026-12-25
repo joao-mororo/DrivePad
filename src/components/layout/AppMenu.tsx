@@ -29,6 +29,8 @@ import { setFontSize } from '@/features/settings/settingsActions'
 import { shortcut } from '@/utils/platform'
 import { notepadTimestamp } from '@/utils/text'
 import { filePicker } from '@/components/files/useFileOpening'
+import { deleteOrAsk } from '@/components/files/deleteOrAsk'
+import { isFromFile, REMOVE_FROM_DRIVEPAD } from '@/features/files/fileNoteRemoval'
 import { imagePicker } from '@/features/assets/insertImages'
 import { formatOf } from '@/features/notes/noteRules'
 
@@ -90,9 +92,9 @@ export function AppMenu() {
           <MenubarItem
             variant="destructive"
             disabled={!hasNote}
-            onSelect={() => ws.activeNote && void ws.deleteNote(ws.activeNote.id)}
+            onSelect={() => ws.activeNote && deleteOrAsk(ws, ws.activeNote.id)}
           >
-            Excluir
+            {isFromFile(ws.activeNote) ? `${REMOVE_FROM_DRIVEPAD}…` : 'Excluir'}
           </MenubarItem>
           <MenubarSeparator />
           {account.status === 'connected' && (

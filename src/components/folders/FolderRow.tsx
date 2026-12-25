@@ -1,5 +1,5 @@
 import { memo, useRef, useState } from 'react'
-import { ChevronRight, CloudUpload, FilePlus2, Folder as FolderIcon, FolderInput, FolderOpen, FolderPlus, HardDrive, MoreHorizontal, Pencil, Trash2, UserRound } from 'lucide-react'
+import { ChevronRight, CloudUpload, FilePlus2, Folder as FolderIcon, FolderArchive, FolderInput, FolderOpen, FolderPlus, HardDrive, MoreHorizontal, Pencil, Trash2, UserRound } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -19,6 +19,7 @@ export interface FolderRowActions {
   move(id: string): void
   remove(id: string): void
   link(id: string): void
+  downloadZip(id: string): void
 }
 
 interface FolderRowProps {
@@ -139,6 +140,9 @@ export const FolderRow = memo(function FolderRow(props: FolderRowProps) {
           </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => actions.move(id)}>
             <FolderInput /> Mover para…
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => actions.downloadZip(id)}>
+            <FolderArchive /> Baixar como ZIP
           </DropdownMenuItem>
           {linkLabel && (
             <DropdownMenuItem onSelect={() => actions.link(id)}>

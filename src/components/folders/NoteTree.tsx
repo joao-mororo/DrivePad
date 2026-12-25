@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, type KeyboardEvent } from 'react'
 import { useWorkspace } from '@/app/providers/WorkspaceProvider'
+import { deleteOrAsk } from '@/components/files/deleteOrAsk'
 import { NoteListItem, type NoteBadge, type NoteRowActions } from '@/components/notes/NoteListItem'
+import { isFromFile } from '@/features/files/fileNoteRemoval'
 import { folderIdOf, folderPath } from '@/features/folders/folderRules'
 import { treeRows } from '@/features/folders/treeRows'
 import { useSettings } from '@/features/settings/useSettings'
@@ -74,7 +76,7 @@ export function NoteTree() {
       moveToRoot: (id) => void latest.current.ws.folders.move({ type: 'note', id }, null),
       openInNewTab: (id) => latest.current.ws.openNoteInNewTab(id),
       duplicate: (id) => void latest.current.ws.duplicateNote(id),
-      remove: (id) => void latest.current.ws.deleteNote(id),
+      remove: (id) => deleteOrAsk(latest.current.ws, id),
       link: (id) => latest.current.account && void linkNote(id, latest.current.account),
     }),
     [],
@@ -88,6 +90,7 @@ export function NoteTree() {
       move: (id) => latest.current.ws.setDialog({ type: 'move', item: { type: 'folder', id } }),
       remove: (id) => latest.current.ws.setDialog({ type: 'folder-delete', folderId: id }),
       link: (id) => latest.current.account && void latest.current.ws.folders.link(id, latest.current.account),
+      downloadZip: (id) => latest.current.ws.setDialog({ type: 'zip-download', folderId: id }),
     }),
     [],
   )
@@ -145,6 +148,7 @@ export function NoteTree() {
                   active={row.note.id === activeId}
                   badge={noteBadge(row.note, accountId)}
                   linkLabel={row.note.accountId === null ? linkLabel : undefined}
+                  fromFile={isFromFile(row.note)}
                   showIcons={showTreeIcons}
                   showArrows={showTreeArrows}
                   draggable={draggable && hasFolders}

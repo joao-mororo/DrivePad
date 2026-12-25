@@ -345,6 +345,7 @@ describe('folder menu', () => {
       'Nova subpasta',
       'Renomear F2',
       'Mover para…',
+      'Baixar como ZIP',
       'Excluir Del',
     ])
     await act(() => new Promise<void>((resolve) => setTimeout(resolve, 50)))

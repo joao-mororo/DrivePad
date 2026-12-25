@@ -1,6 +1,7 @@
 import { CommandPalette } from '@/components/command-palette/CommandPalette'
 import { NoteEditor } from '@/components/editor/NoteEditor'
 import { FolderDialogs } from '@/components/folders/FolderDialogs'
+import { FolderZipDialog } from '@/components/folders/FolderZipDialog'
 import { MoveDialog } from '@/components/folders/MoveDialog'
 import { DatabaseNotice } from '@/components/layout/DatabaseNotice'
 import { Sidebar } from '@/components/layout/Sidebar'
@@ -14,6 +15,7 @@ import { ConflictDialog } from '@/components/sync/ConflictDialog'
 import { GoogleSessionPrompt } from '@/components/sync/GoogleSessionPrompt'
 import { LinkNotesDialog } from '@/components/sync/LinkNotesDialog'
 import { RevisionsDialog } from '@/components/sync/RevisionsDialog'
+import { RemoveFileNoteDialog } from '@/components/files/RemoveFileNoteDialog'
 import { useFileOpening } from '@/components/files/useFileOpening'
 import { useKeyboardShortcuts } from '@/hooks/useKeyboardShortcuts'
 
@@ -34,6 +36,8 @@ export function AppLayout() {
       <QuickOpenDialog />
       <RenameNoteDialog />
       <FolderDialogs />
+      <RemoveFileNoteDialog />
+      <FolderZipDialog />
       <MoveDialog />
       <SettingsDialog />
       <ConflictDialog />

@@ -22,6 +22,7 @@ import { useSettings } from '@/features/settings/useSettings'
 import { useCurrentAccount } from '@/features/sync/useSync'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { saveNoteToFile } from '@/components/files/saveNoteToFile'
+import { isFromFile, REMOVED_DESCRIPTION } from '@/features/files/fileNoteRemoval'
 import { hasUnsavedFileChanges } from '@/features/files/saveFile'
 import { reportStorageError } from '@/lib/reportStorageError'
 import { browserFileAccess, sessionHandles } from '@/services/files/fileAccess'
@@ -53,6 +54,10 @@ export type WorkspaceDialog =
   | { type: 'folder-create'; parentId: string | null; onCreated?(): void }
   | { type: 'folder-rename'; folderId: string }
   | { type: 'folder-delete'; folderId: string }
+  /** Confirms removing a note opened from a file of this computer (the file itself is never touched). */
+  | { type: 'note-remove'; noteId: string }
+  /** "Baixar como ZIP" of a folder, while it is being made (not `folder-…`: that is FolderDialogs). */
+  | { type: 'zip-download'; folderId: string }
   | { type: 'move'; item: MovableItem }
   | { type: 'settings' }
   /** Without noteId: pick among the notes in conflict. */
@@ -277,7 +282,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           setActiveNoteId(rest[Math.min(Math.max(index, 0), rest.length - 1)]?.id ?? null)
         }
         const note = notes?.find((n) => n.id === id)
-        toast(`"${note ? nameOf(note) : 'Anotação'}" foi excluída.`, {
+        const name = note ? nameOf(note) : 'Anotação'
+        // The same deletion either way; only what it is called changes for a note from a file of this computer.
+        toast(isFromFile(note) ? `"${name}" foi removida do DrivePad.` : `"${name}" foi excluída.`, {
+          ...(isFromFile(note) ? { description: REMOVED_DESCRIPTION } : {}),
           duration: 8000,
           action: {
             label: 'Desfazer',
